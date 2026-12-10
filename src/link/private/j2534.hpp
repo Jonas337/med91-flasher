@@ -126,7 +126,12 @@ protected:
 
 // Pure helpers (unit-tested offline without loading a DLL).
 [[nodiscard]] bool read_rc_is_fatal(std::int32_t rc) noexcept;
-[[nodiscard]] PassThruMsg build_tx_msg(std::uint32_t can_id, std::span<const std::uint8_t> data) noexcept;
+[[nodiscard]] PassThruMsg build_tx_msg(std::uint32_t can_id, std::span<const std::uint8_t> data,
+                                       bool frame_pad = true) noexcept;
+
+// True when the J2534 DLL is the MeatPi WiCAN driver (wican_j2534.dll). The
+// WiCAN takes raw CAN frames without ISO15765_FRAME_PAD, which op20pt32.dll needs.
+[[nodiscard]] bool is_wican_driver(std::string_view dll_path) noexcept;
 [[nodiscard]] PassThruMsg build_filter_msg(std::uint32_t can_id) noexcept;
 [[nodiscard]] std::optional<CanFrame> decode_read_msg(
     std::uint32_t rx_status,

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -152,6 +153,11 @@ public:
         return ok();
     }
 
+    // Some adapters (WiCAN) reject ISO15765_FRAME_PAD on a raw CAN channel.
+    void set_frame_pad(bool on) noexcept { frame_pad_ = on; }
+
+    bool frame_pad_ = true;
+
     Done open_device() {
         if (f_open_ == nullptr) {
             return Error::device_open("J2534 driver not loaded");
@@ -205,7 +211,7 @@ public:
         if (f_write_ == nullptr || !chan_.has_value()) {
             return Error::device_open("PassThruWriteMsgs called on closed J2534 port");
         }
-        const PassThruMsg msg = build_tx_msg(can_id, data);
+        const PassThruMsg msg = build_tx_msg(can_id, data, frame_pad_);
         std::uint32_t count = 1U;
         const std::int32_t rc = f_write_(*chan_, &msg, &count, timeout_ms);
         if (rc != 0) {
@@ -272,7 +278,7 @@ public:
         if (f_start_periodic_ == nullptr) {
             return Error::link("PassThruStartPeriodicMsg not exported");
         }
-        const PassThruMsg msg = build_tx_msg(can_id, data);
+        const PassThruMsg msg = build_tx_msg(can_id, data, frame_pad_);
         std::uint32_t mid = 0U;
         const std::int32_t rc = f_start_periodic_(*chan_, &msg, &mid, interval_ms);
         if (rc != 0) {
@@ -400,12 +406,25 @@ bool read_rc_is_fatal(std::int32_t rc) noexcept {
     return rc == kErrInvalidChannelId || rc == kErrDeviceNotConnected;
 }
 
-PassThruMsg build_tx_msg(std::uint32_t can_id, std::span<const std::uint8_t> data) noexcept {
-    // ISO15765_FRAME_PAD on every TX so op20pt32.dll pads short CAN frames to DLC=8 while
-    // DataSize stays the true byte count (4-byte BE CAN ID + payload).
+bool is_wican_driver(std::string_view dll_path) noexcept {
+    // C:\Program Files (x86)\WiCAN\wican_j2534.dll — match on the path so a
+    // driver rename inside the WiCAN folder still resolves.
+    std::string low;
+    low.reserve(dll_path.size());
+    for (const char c : dll_path) {
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return low.find("wican") != std::string::npos;
+}
+
+PassThruMsg build_tx_msg(std::uint32_t can_id, std::span<const std::uint8_t> data,
+                         bool frame_pad) noexcept {
+    // ISO15765_FRAME_PAD makes op20pt32.dll pad short CAN frames to DLC=8 while
+    // DataSize stays the true byte count (4-byte BE CAN ID + payload). A raw-CAN
+    // adapter such as the WiCAN can reject the flag, so it is selectable.
     PassThruMsg msg{};
     msg.protocol_id = kJ2534Can;
-    msg.tx_flags = kTxIso15765FramePad;
+    msg.tx_flags = frame_pad ? kTxIso15765FramePad : 0U;
     msg.data[0] = static_cast<std::uint8_t>((can_id >> 24U) & 0xFFU);
     msg.data[1] = static_cast<std::uint8_t>((can_id >> 16U) & 0xFFU);
     msg.data[2] = static_cast<std::uint8_t>((can_id >> 8U) & 0xFFU);
@@ -500,6 +519,8 @@ bool env_var_is_set(const wchar_t* name) noexcept {
 Result<std::unique_ptr<J2534Port>> open_j2534_port(std::string_view dll_path) {
     auto dev = std::make_unique<J2534Device>();
     MED9_TRY_DONE(dev->load(dll_path));
+    // The WiCAN is raw-CAN-only: do not ask it to honour an ISO15765 TX flag.
+    dev->set_frame_pad(!is_wican_driver(dll_path));
     MED9_TRY_DONE(dev->open_device());
     MED9_TRY_DONE(dev->connect_can());
     return std::unique_ptr<J2534Port>{std::move(dev)};

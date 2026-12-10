@@ -43,4 +43,7 @@ The release output is placed in `build\release\med91-flasher.exe` alongside `bui
 
 ## Hardware note
 
-Requires the Tactrix OpenPort 2.0 J2534 driver (`op20pt32.dll`) installed on Windows.
+Requires a J2534 v04.04 driver installed on Windows. Tested against the Tactrix
+OpenPort 2.0 (`op20pt32.dll`); any other registered J2534 v04.04 device appears in
+the driver picker. Support for the MeatPi WiCAN PRO (`wican_j2534.dll`) is
+described in [docs/WICAN_J2534.md](docs/WICAN_J2534.md).
