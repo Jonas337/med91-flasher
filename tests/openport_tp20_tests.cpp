@@ -1,3 +1,4 @@
+#include "diag.hpp"
 #include "flasher.hpp"
 #include "link.hpp"
 #include "link/private/can_port.hpp"
@@ -100,6 +101,7 @@ struct EnvGuard {
 class VirtualTestClock final : public med9::Clock {
 public:
     double now = 0.0;
+    std::uint32_t sleep_calls = 0U;
 
     [[nodiscard]] double now_sec() const override {
         return now;
@@ -107,6 +109,7 @@ public:
 
     void sleep_sec(double secs) override {
         if (secs > 0.0) {
+            ++sleep_calls;
             now += secs;
         }
     }
@@ -1241,6 +1244,7 @@ TEST_CASE("Real OpenPort 2.0 host probe executes safely offline") {
     const auto host = lp::make_openport_host();
     REQUIRE(static_cast<bool>(host.probe));
     REQUIRE(static_cast<bool>(host.open));
+    REQUIRE(static_cast<bool>(host.open_cancellable));
     const auto probed = host.probe();
     CHECK((probed.health == med9::LinkHealth::Searching ||
            probed.health == med9::LinkHealth::DriverBlocked ||
@@ -1782,5 +1786,429 @@ TEST_CASE("Link auto-select falls back across failing ready choices and surfaces
         CHECK(s.health == med9::LinkHealth::OpenFailed);
         CHECK(s.guidance.find("Timed out") != std::string::npos);
         CHECK(s.voltage.kind == med9::VoltageKind::Unavailable);
+    }
+}
+
+TEST_CASE("OpenPortCanPort classifies open and filter failures as DeviceOpen and Cancelled as Aborted") {
+    EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
+    capture_guard.set(
+        (std::filesystem::temp_directory_path() / "med9_nonexistent_tp20_test_dir" / "cap.log").string());
+
+    // 1. Open timeout maps to DeviceOpen + OpenFailed.
+    {
+        const auto timeout_st = openport2::Status::failure(
+            openport2::Err::Timeout,
+            "Timed out waiting for OpenPort 2.0 reply");
+        const auto res = lp::OpenPortTestAccess::open_openport_for_test(timeout_st, nullptr);
+        CHECK(!res.ok());
+        CHECK(res.health == med9::LinkHealth::OpenFailed);
+        CHECK(res.error.kind == med9::ErrorKind::DeviceOpen);
+        CHECK(res.error.message.find("OpenPort 2.0 open") != std::string::npos);
+        CHECK(res.error.message.find("Timed out") != std::string::npos);
+    }
+
+    // 2. Real open protocol failure maps to DeviceOpen + OpenFailed.
+    {
+        auto fake = std::make_shared<openport2::test::FakeOpenPortDevice>();
+        fake->set_next_error(10);
+        std::unique_ptr<openport2::Device> dev;
+        const auto open_st = openport2::detail::open_with_pipe(
+            fake->make_pipe(), "Fake OpenPort 2.0", 500'000U, dev);
+        REQUIRE(open_st.err == openport2::Err::ProtocolError);
+
+        const auto res = lp::OpenPortTestAccess::open_openport_for_test(open_st, std::move(dev));
+        CHECK(!res.ok());
+        CHECK(res.health == med9::LinkHealth::OpenFailed);
+        CHECK(res.error.kind == med9::ErrorKind::DeviceOpen);
+        CHECK(res.error.message.find("OpenPort 2.0 open") != std::string::npos);
+    }
+
+    // 3. Real filter setup failure (atf5 protocol error) closes device and maps to DeviceOpen + OpenFailed.
+    {
+        auto fake = std::make_shared<openport2::test::FakeOpenPortDevice>();
+        std::unique_ptr<openport2::Device> dev;
+        const auto open_st = openport2::detail::open_with_pipe(
+            fake->make_pipe(), "Fake OpenPort 2.0", 500'000U, dev);
+        REQUIRE(open_st.ok());
+        REQUIRE(dev != nullptr);
+
+        fake->set_next_error(10);
+        const auto res = lp::OpenPortTestAccess::open_openport_for_test(open_st, std::move(dev));
+        CHECK(!res.ok());
+        CHECK(res.health == med9::LinkHealth::OpenFailed);
+        CHECK(res.error.kind == med9::ErrorKind::DeviceOpen);
+        CHECK(res.error.message.find("filter setup") != std::string::npos);
+    }
+
+    // 4. Err::Cancelled from open_with_pipe maps to ErrorKind::Aborted + LinkHealth::Searching.
+    {
+        auto fake = std::make_shared<openport2::test::FakeOpenPortDevice>();
+        std::atomic<bool> cancel{true};
+        std::unique_ptr<openport2::Device> dev;
+        const auto open_st = openport2::detail::open_with_pipe(
+            fake->make_pipe(), "Fake OpenPort 2.0", 500'000U, dev, &cancel);
+        REQUIRE(open_st.err == openport2::Err::Cancelled);
+
+        const auto res = lp::OpenPortTestAccess::open_openport_for_test(open_st, std::move(dev), &cancel);
+        CHECK(!res.ok());
+        CHECK(res.health == med9::LinkHealth::Searching);
+        CHECK(res.error.kind == med9::ErrorKind::Aborted);
+    }
+
+    // 5. Med9Flasher::reconnect() and DiagSession::reconnect() execute 1 attempt (0 sleeps) and fail fast
+    //    when real openport_can_port open fails with timeout via open_with_hooks.
+    {
+        std::uint32_t open_attempts = 0U;
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open_cancellable = [&](std::string_view endpoint_id, const std::atomic<bool>* cancel) {
+            ++open_attempts;
+            openport2::detail::PlatformOpenHooks hooks;
+            hooks.open_pipe = [](std::string_view, std::unique_ptr<openport2::detail::BytePipe>&, std::string&) {
+                return openport2::Status::failure(
+                    openport2::Err::Timeout,
+                    "Timed out waiting for OpenPort 2.0 reply");
+            };
+            std::unique_ptr<openport2::Device> dev;
+            const auto st = openport2::detail::open_with_hooks(500'000U, endpoint_id, hooks, dev, cancel);
+            return lp::OpenPortTestAccess::open_openport_for_test(st, std::move(dev), cancel);
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+
+        med9::flash::Med9Flasher flasher(*link, clock);
+        const auto flash_rec = flasher.reconnect(med9::flash::ReconnectReason::Initial);
+        REQUIRE(!flash_rec.ok());
+        CHECK(flash_rec.error().kind == med9::ErrorKind::DeviceOpen);
+        CHECK(open_attempts == 1U);
+        CHECK(clock.sleep_calls == 0U);
+        CHECK(clock.now == 0.0);
+
+        open_attempts = 0U;
+        med9::diag::DiagSession diag(*link, clock);
+        const auto diag_rec = diag.reconnect("diagnostics");
+        REQUIRE(!diag_rec.ok());
+        CHECK(diag_rec.error().kind == med9::ErrorKind::DeviceOpen);
+        CHECK(open_attempts == 1U);
+        CHECK(clock.sleep_calls == 0U);
+        CHECK(clock.now == 0.0);
+    }
+
+    // 6. Link::Impl::ensure_open() normalizes non-Aborted host errors to ErrorKind::DeviceOpen.
+    {
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [](std::string_view) {
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::OpenFailed;
+            res.error = med9::Error::link("mock: unexpected Link error on open");
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto ch = link->channel_setup();
+        REQUIRE(!ch.ok());
+        CHECK(ch.error().kind == med9::ErrorKind::DeviceOpen);
+        CHECK(ch.error().message.find("unexpected Link error") != std::string::npos);
+    }
+}
+
+TEST_CASE("Link::channel_setup and Link::poll honor abort_flag across candidate loops without leaking ports") {
+    EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
+    capture_guard.set(
+        (std::filesystem::temp_directory_path() / "med9_nonexistent_tp20_test_dir" / "cap.log").string());
+
+    // 1. channel_setup() passes abort_flag into open_cancellable, closes a port opened right as
+    //    abort fires, and does not try subsequent candidates.
+    {
+        std::atomic<bool> abort_flag{false};
+        std::vector<std::string> opened_ids;
+        auto ep0_state = std::make_shared<MockState>();
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (#0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (#1)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open_cancellable = [&](std::string_view id, const std::atomic<bool>* cancel) {
+            CHECK(cancel == &abort_flag);
+            opened_ids.emplace_back(id);
+            abort_flag.store(true, std::memory_order_release);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Connected;
+            res.label = "OpenPort 2.0 (#0)";
+            res.port = std::make_unique<MockCanPort>(ep0_state);
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        link->set_abort_flag(&abort_flag);
+
+        const auto ch = link->channel_setup();
+        REQUIRE(!ch.ok());
+        CHECK(ch.error().kind == med9::ErrorKind::Aborted);
+        CHECK(opened_ids == std::vector<std::string>{"ep-0"});
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+        CHECK(std::find(ep0_state->events.begin(), ep0_state->events.end(), "close") != ep0_state->events.end());
+    }
+
+    // 2. channel_setup() stops immediately when open_cancellable returns ErrorKind::Aborted.
+    {
+        std::vector<std::string> opened_ids;
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (#0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (#1)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open_cancellable = [&](std::string_view id, const std::atomic<bool>*) {
+            opened_ids.emplace_back(id);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Searching;
+            res.error = med9::Error::aborted("OpenPort 2.0 open cancelled");
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto ch = link->channel_setup();
+        REQUIRE(!ch.ok());
+        CHECK(ch.error().kind == med9::ErrorKind::Aborted);
+        CHECK(opened_ids == std::vector<std::string>{"ep-0"});
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+    }
+
+    // 3. Link::poll() closes a port opened just as abort fires, skips remaining candidates,
+    //    and returns Searching (never OpenFailed).
+    {
+        std::atomic<bool> abort_flag{false};
+        std::vector<std::string> opened_ids;
+        auto ep0_state = std::make_shared<MockState>();
+        ep0_state->vbatt = std::optional<std::uint32_t>{12400U};
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (#0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (#1)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open_cancellable = [&](std::string_view id, const std::atomic<bool>* cancel) {
+            CHECK(cancel == &abort_flag);
+            opened_ids.emplace_back(id);
+            abort_flag.store(true, std::memory_order_release);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Connected;
+            res.label = "OpenPort 2.0 (#0)";
+            res.port = std::make_unique<MockCanPort>(ep0_state);
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        link->set_abort_flag(&abort_flag);
+
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::Searching);
+        CHECK(s.voltage.kind == med9::VoltageKind::Unavailable);
+        CHECK(opened_ids == std::vector<std::string>{"ep-0"});
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+        CHECK(std::find(ep0_state->events.begin(), ep0_state->events.end(), "close") != ep0_state->events.end());
+    }
+
+    // 4. Link::poll() does not open any candidate when abort_flag is already set, and does not
+    //    mutate into OpenFailed if abort arrives after an earlier candidate failed.
+    {
+        std::atomic<bool> abort_flag{true};
+        std::vector<std::string> opened_ids;
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (#0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (#1)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open_cancellable = [&](std::string_view id, const std::atomic<bool>*) {
+            opened_ids.emplace_back(id);
+            abort_flag.store(true, std::memory_order_release);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::OpenFailed;
+            res.error = med9::Error::device_open("OpenPort 2.0 open: timed out");
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        link->set_abort_flag(&abort_flag);
+
+        const auto s0 = link->poll();
+        CHECK(s0.health == med9::LinkHealth::Searching);
+        CHECK(opened_ids.empty());
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+
+        // Clear abort so ep-0 is attempted; ep-0 sets abort_flag while returning OpenFailed -> Searching, no ep-1.
+        abort_flag.store(false, std::memory_order_release);
+        const auto s1 = link->poll();
+        CHECK(s1.health == med9::LinkHealth::Searching);
+        CHECK(s1.voltage.kind == med9::VoltageKind::Unavailable);
+        CHECK(opened_ids == std::vector<std::string>{"ep-0"});
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+    }
+}
+
+TEST_CASE("Link::poll handles initial read_vbatt DeviceOpen by falling back or surfacing OpenFailed") {
+    EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
+    capture_guard.set(
+        (std::filesystem::temp_directory_path() / "med9_nonexistent_tp20_test_dir" / "cap.log").string());
+
+    // 1. Auto-select falls back to ep-1 when ep-0 drops with DeviceOpen on initial read_vbatt().
+    {
+        std::vector<std::string> opened_ids;
+        auto ep0_state = std::make_shared<MockState>();
+        ep0_state->vbatt = med9::Error::device_open("ep-0 initial READ_VBATT disconnected");
+        auto ep1_state = std::make_shared<MockState>();
+        ep1_state->vbatt = std::optional<std::uint32_t>{12650U};
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (WinUSB #0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [&](std::string_view id) {
+            opened_ids.emplace_back(id);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Connected;
+            if (id == "ep-0") {
+                res.label = "OpenPort 2.0 (WinUSB #0)";
+                res.port = std::make_unique<MockCanPort>(ep0_state);
+            } else {
+                res.label = "OpenPort 2.0 (COM4)";
+                res.port = std::make_unique<MockCanPort>(ep1_state);
+            }
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::Connected);
+        CHECK(s.active_id == "ep-1");
+        CHECK(s.active_label == "OpenPort 2.0 (COM4)");
+        CHECK(s.voltage == med9::VoltageReading::from_millivolts(12650U));
+        CHECK(opened_ids == std::vector<std::string>{"ep-0", "ep-1"});
+        CHECK(lp::OpenPortTestAccess::has_port(*link));
+        CHECK(std::find(ep0_state->events.begin(), ep0_state->events.end(), "close") != ep0_state->events.end());
+    }
+
+    // 2. Auto-select surfaces OpenFailed with detail when only ep-0 exists and drops on initial read_vbatt().
+    {
+        auto ep0_state = std::make_shared<MockState>();
+        ep0_state->vbatt = med9::Error::device_open("READ_VBATT: USB endpoint stalled");
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (WinUSB #0)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [&](std::string_view) {
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Connected;
+            res.label = "OpenPort 2.0 (WinUSB #0)";
+            res.port = std::make_unique<MockCanPort>(ep0_state);
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::OpenFailed);
+        CHECK(s.guidance.find("USB endpoint stalled") != std::string::npos);
+        CHECK(s.voltage.kind == med9::VoltageKind::Unavailable);
+        CHECK(s.voltage.detail.find("USB endpoint stalled") != std::string::npos);
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+        CHECK(std::find(ep0_state->events.begin(), ep0_state->events.end(), "close") != ep0_state->events.end());
+    }
+
+    // 3. Pinned ep-0 surfaces OpenFailed with detail on initial read_vbatt() DeviceOpen without hopping to ep-1.
+    {
+        std::vector<std::string> opened_ids;
+        auto ep0_state = std::make_shared<MockState>();
+        ep0_state->vbatt = med9::Error::device_open("READ_VBATT: pinned cable dropped");
+        auto ep1_state = std::make_shared<MockState>();
+        ep1_state->vbatt = std::optional<std::uint32_t>{12800U};
+
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-0", "OpenPort 2.0 (WinUSB #0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [&](std::string_view id) {
+            opened_ids.emplace_back(id);
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::Connected;
+            res.label = std::string(id);
+            res.port = std::make_unique<MockCanPort>(id == "ep-0" ? ep0_state : ep1_state);
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        link->select_cable("ep-0");
+
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::OpenFailed);
+        CHECK(s.guidance == "READ_VBATT: pinned cable dropped");
+        CHECK(s.voltage.kind == med9::VoltageKind::Unavailable);
+        CHECK(s.voltage.detail == "READ_VBATT: pinned cable dropped");
+        CHECK(opened_ids == std::vector<std::string>{"ep-0"});
+        CHECK(!lp::OpenPortTestAccess::has_port(*link));
+        CHECK(std::find(ep0_state->events.begin(), ep0_state->events.end(), "close") != ep0_state->events.end());
     }
 }

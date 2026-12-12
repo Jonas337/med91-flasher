@@ -8,6 +8,9 @@
 #include "transport.hpp"
 #include "ui/ui_format.hpp"
 
+#include "byte_pipe.hpp"
+#include "openport2/device.hpp"
+
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -21,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -2223,4 +2227,456 @@ TEST_CASE("Engine idle poll surfaces OpenFailed and deduplicates link issue logs
     REQUIRE(wait_until(engine, [](const med9::Snapshot& s) {
         return s.link.state == med9::CableState::Connected && s.voltage.millivolts == 12400U;
     }));
+}
+
+TEST_CASE("Engine destructor cancels idle open across silent candidates quickly without trying second candidate") {
+    class SilentBytePipe final : public openport2::detail::BytePipe {
+    public:
+        openport2::Status write_all(std::span<const std::uint8_t> /*data*/) override {
+            return openport2::Status::success();
+        }
+
+        openport2::detail::PipeReadResult read_some(
+            std::span<std::uint8_t> /*buffer*/,
+            std::uint32_t timeout_ms) override {
+            std::unique_lock<std::mutex> lock(mutex_);
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            cv_.wait_until(lock, deadline, [this] { return closed_; });
+            if (closed_) {
+                return openport2::detail::PipeReadResult{
+                    openport2::detail::PipeReadStatus::Disconnected,
+                    0U,
+                    "Pipe closed",
+                };
+            }
+            return openport2::detail::PipeReadResult{
+                openport2::detail::PipeReadStatus::Timeout,
+                0U,
+                {},
+            };
+        }
+
+        void close() noexcept override {
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                closed_ = true;
+            }
+            cv_.notify_all();
+        }
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        bool closed_ = false;
+    };
+
+    std::mutex gate_mtx;
+    std::condition_variable gate_cv;
+    std::atomic<int> open_attempts{0};
+    std::atomic<bool> saw_cancel_ptr{false};
+
+    std::optional<med9::Engine> engine;
+    engine.emplace(
+        make_test_config(),
+        [&]() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = []() {
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"silent-1", "OpenPort 2.0 (COM10)", true, med9::LinkHealth::Searching, {}},
+                    med9::CableChoice{"silent-2", "OpenPort 2.0 (COM11)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open_cancellable = [&](std::string_view endpoint_id, const std::atomic<bool>* cancel) {
+                if (cancel != nullptr) {
+                    saw_cancel_ptr.store(true, std::memory_order_release);
+                }
+                {
+                    const std::lock_guard<std::mutex> lock(gate_mtx);
+                    open_attempts.fetch_add(1, std::memory_order_release);
+                }
+                gate_cv.notify_all();
+
+                std::unique_ptr<openport2::Device> dev;
+                const openport2::Status st = openport2::detail::open_with_pipe(
+                    std::make_unique<SilentBytePipe>(),
+                    std::string{endpoint_id},
+                    500'000U,
+                    dev,
+                    cancel);
+
+                med9::link_private::HostOpenResult res;
+                if (!st.ok()) {
+                    if (st.err == openport2::Err::Cancelled) {
+                        res.health = med9::LinkHealth::Searching;
+                        res.error = med9::Error::aborted(st.detail);
+                    } else {
+                        res.health = med9::LinkHealth::OpenFailed;
+                        res.error = med9::Error::device_open(st.detail);
+                    }
+                    return res;
+                }
+                res.health = med9::LinkHealth::Connected;
+                res.label = std::string{dev->label()};
+                res.port = med9::link_private::OpenPortTestAccess::wrap_openport_device(std::move(dev));
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        []() -> std::unique_ptr<med9::Clock> {
+            return std::make_unique<med9::test::VirtualClock>();
+        });
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mtx);
+        REQUIRE(gate_cv.wait_for(lock, 5s, [&] {
+            return open_attempts.load(std::memory_order_acquire) >= 1;
+        }));
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    engine.reset();
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+
+    CHECK(saw_cancel_ptr.load(std::memory_order_acquire));
+    CHECK(elapsed < 500ms);
+    CHECK(open_attempts.load(std::memory_order_acquire) == 1);
+}
+
+TEST_CASE("Engine destructor during CmdSelectCable close does not trigger post-stop probe or open") {
+    std::mutex close_mtx;
+    std::condition_variable close_cv;
+    bool arm_block_close = false;
+    bool entered_close = false;
+    bool release_close = false;
+
+    std::atomic<bool> stop_started{false};
+    std::atomic<int> post_stop_probes{0};
+    std::atomic<int> post_stop_opens{0};
+
+    class BlockingClosePort final : public med9::link_private::CanPort {
+    public:
+        BlockingClosePort(
+            std::mutex& mtx,
+            std::condition_variable& cv,
+            bool& arm,
+            bool& entered,
+            bool& release)
+            : mtx_(mtx),
+              cv_(cv),
+              arm_(arm),
+              entered_(entered),
+              release_(release) {}
+
+        med9::Done write_can(std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {
+            return med9::ok();
+        }
+        med9::Result<std::optional<med9::link_private::CanFrame>> read_can(std::uint32_t) override {
+            return std::optional<med9::link_private::CanFrame>{std::nullopt};
+        }
+        med9::Result<std::optional<med9::link_private::RawCanFrame>> read_raw(std::uint32_t) override {
+            return std::optional<med9::link_private::RawCanFrame>{std::nullopt};
+        }
+        med9::Result<std::optional<std::uint32_t>> read_vbatt() override {
+            return std::optional<std::uint32_t>{12400U};
+        }
+        void close() noexcept override {
+            std::unique_lock<std::mutex> lock(mtx_);
+            if (arm_ && !entered_) {
+                entered_ = true;
+                cv_.notify_all();
+                cv_.wait_for(lock, 5s, [this] { return release_; });
+            }
+        }
+
+    private:
+        std::mutex& mtx_;
+        std::condition_variable& cv_;
+        bool& arm_;
+        bool& entered_;
+        bool& release_;
+    };
+
+    std::optional<med9::Engine> engine;
+    engine.emplace(
+        make_test_config(),
+        [&]() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = [&]() {
+                if (stop_started.load(std::memory_order_acquire)) {
+                    post_stop_probes.fetch_add(1, std::memory_order_relaxed);
+                }
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"cable-a", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+                    med9::CableChoice{"cable-b", "OpenPort 2.0 (COM5)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open_cancellable = [&](std::string_view id, const std::atomic<bool>* /*cancel*/) {
+                if (stop_started.load(std::memory_order_acquire)) {
+                    post_stop_opens.fetch_add(1, std::memory_order_relaxed);
+                }
+                med9::link_private::HostOpenResult res;
+                res.health = med9::LinkHealth::Connected;
+                res.label = (id == "cable-b") ? "OpenPort 2.0 (COM5)" : "OpenPort 2.0 (COM4)";
+                res.port = std::make_unique<BlockingClosePort>(
+                    close_mtx, close_cv, arm_block_close, entered_close, release_close);
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        []() -> std::unique_ptr<med9::Clock> {
+            return std::make_unique<med9::test::VirtualClock>();
+        });
+
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) {
+        return s.link.state == med9::CableState::Connected && s.link.active_id == "cable-a";
+    }));
+
+    {
+        const std::lock_guard<std::mutex> lock(close_mtx);
+        arm_block_close = true;
+    }
+    engine->post(med9::CmdSelectCable{"cable-b"});
+
+    {
+        std::unique_lock<std::mutex> lock(close_mtx);
+        REQUIRE(close_cv.wait_for(lock, 5s, [&] { return entered_close; }));
+    }
+
+    std::mutex start_mtx;
+    std::condition_variable start_cv;
+    bool releaser_ready = false;
+    std::thread releaser([&] {
+        {
+            const std::lock_guard<std::mutex> lock(start_mtx);
+            releaser_ready = true;
+        }
+        start_cv.notify_one();
+        std::this_thread::sleep_for(50ms);
+        {
+            const std::lock_guard<std::mutex> lock(close_mtx);
+            release_close = true;
+        }
+        close_cv.notify_all();
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(start_mtx);
+        REQUIRE(start_cv.wait_for(lock, 5s, [&] { return releaser_ready; }));
+    }
+    stop_started.store(true, std::memory_order_release);
+    engine.reset();
+    releaser.join();
+
+    CHECK(post_stop_probes.load(std::memory_order_acquire) == 0);
+    CHECK(post_stop_opens.load(std::memory_order_acquire) == 0);
+}
+
+TEST_CASE("Engine idle-poll OpenFailed log after post(CmdIdentify) does not advance completed_cmd_seq") {
+    std::mutex gate_mtx;
+    std::condition_variable gate_cv;
+    int open_call_index = 0;
+    bool in_idle_open = false;
+    bool release_idle_open = false;
+    bool in_cmd_open = false;
+    bool release_cmd_open = false;
+
+    std::optional<med9::Engine> engine;
+    engine.emplace(
+        make_test_config(),
+        [&]() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = []() {
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"cable-a", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open_cancellable = [&](std::string_view /*id*/, const std::atomic<bool>* /*cancel*/) {
+                {
+                    std::unique_lock<std::mutex> lock(gate_mtx);
+                    const int call_no = ++open_call_index;
+                    if (call_no == 1) {
+                        in_idle_open = true;
+                        gate_cv.notify_all();
+                        gate_cv.wait_for(lock, 5s, [&] { return release_idle_open; });
+                    } else if (call_no == 2) {
+                        in_cmd_open = true;
+                        gate_cv.notify_all();
+                        gate_cv.wait_for(lock, 5s, [&] { return release_cmd_open; });
+                    }
+                }
+                med9::link_private::HostOpenResult res;
+                res.health = med9::LinkHealth::OpenFailed;
+                res.error = med9::Error::device_open(
+                    "OpenPort 2.0 open: Timed out waiting for OpenPort 2.0 reply");
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        []() -> std::unique_ptr<med9::Clock> {
+            return std::make_unique<med9::test::VirtualClock>();
+        });
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mtx);
+        REQUIRE(gate_cv.wait_for(lock, 5s, [&] { return in_idle_open; }));
+    }
+
+    const auto before = engine->snapshot();
+    const std::uint64_t log_seq_before = before.log.empty() ? 0U : before.log.back().seq;
+    const std::uint64_t cmd_seq_before = before.completed_cmd_seq;
+    CHECK(cmd_seq_before == 0U);
+
+    engine->post(med9::CmdIdentify{});
+    {
+        const std::lock_guard<std::mutex> lock(gate_mtx);
+        release_idle_open = true;
+    }
+    gate_cv.notify_all();
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mtx);
+        REQUIRE(gate_cv.wait_for(lock, 5s, [&] { return in_cmd_open; }));
+    }
+
+    const auto mid = engine->snapshot();
+    REQUIRE(!mid.log.empty());
+    CHECK(mid.log.back().seq > log_seq_before);
+    bool found_idle_open_fail = false;
+    for (const auto& entry : mid.log) {
+        if (entry.seq > log_seq_before &&
+            entry.text.find("OpenPort 2.0 open failed") != std::string::npos) {
+            found_idle_open_fail = true;
+        }
+    }
+    CHECK(found_idle_open_fail);
+    CHECK(mid.completed_cmd_seq == cmd_seq_before);
+
+    {
+        const std::lock_guard<std::mutex> lock(gate_mtx);
+        release_cmd_open = true;
+    }
+    gate_cv.notify_all();
+
+    REQUIRE(wait_until(*engine, [&](const med9::Snapshot& s) {
+        return s.activity == med9::Activity::Idle && s.completed_cmd_seq > cmd_seq_before;
+    }));
+    const auto after = engine->snapshot();
+    CHECK(after.completed_cmd_seq == cmd_seq_before + 1U);
+    CHECK(!after.last_error.empty());
+
+    engine.reset();
+}
+
+TEST_CASE("Engine Busy link-issue log preserves endpoint label and Win32 error code while guidance stays concise") {
+    static constexpr std::string_view kConciseGuidance =
+        "Close any other application using the OpenPort 2.0 cable.";
+
+    med9::Engine engine(
+        make_test_config(),
+        []() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = []() {
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"com5", "OpenPort 2.0 (COM5)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open_cancellable = [](std::string_view /*id*/, const std::atomic<bool>* /*cancel*/) {
+                med9::link_private::HostOpenResult res;
+                res.health = med9::LinkHealth::Busy;
+                res.guidance = std::string{kConciseGuidance};
+                res.error = med9::Error::device_open(
+                    "OpenPort 2.0 open: Failed to open COM5 (Win32 error 5) "
+                    "(Close any other application using the OpenPort 2.0 cable.)");
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        []() -> std::unique_ptr<med9::Clock> {
+            return std::make_unique<med9::test::VirtualClock>();
+        });
+
+    REQUIRE(wait_until(engine, [](const med9::Snapshot& s) {
+        return s.link.state == med9::CableState::Busy && !s.log.empty();
+    }));
+
+    const auto snap = engine.snapshot();
+    CHECK(snap.link.guidance == kConciseGuidance);
+    CHECK(snap.link.guidance.find("Win32 error 5") == std::string::npos);
+
+    bool found_busy_log = false;
+    for (const auto& entry : snap.log) {
+        if (entry.level == med9::LogLevel::Warning &&
+            entry.text.find("OpenPort 2.0 in use") != std::string::npos) {
+            found_busy_log = true;
+            CHECK(entry.text.find("COM5") != std::string::npos);
+            CHECK(entry.text.find("Win32 error 5") != std::string::npos);
+            CHECK(entry.text.find(kConciseGuidance) != std::string::npos);
+        }
+    }
+    CHECK(found_busy_log);
+}
+
+TEST_CASE("Engine CmdConnectSecurity during OpenFailed timeout executes a single open attempt") {
+    std::atomic<int> open_calls{0};
+
+    med9::Engine engine(
+        make_test_config(),
+        [&]() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = []() {
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"cable-a", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open_cancellable = [&](std::string_view /*id*/, const std::atomic<bool>* /*cancel*/) {
+                open_calls.fetch_add(1, std::memory_order_release);
+                med9::link_private::HostOpenResult res;
+                res.health = med9::LinkHealth::OpenFailed;
+                res.error = med9::Error::device_open(
+                    "OpenPort 2.0 open: Timed out waiting for OpenPort 2.0 reply");
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        med9::ClockFactory{});
+
+    // Wait for the initial idle poll (500 ms) to enter OpenFailed (which backs off to 2000 ms).
+    REQUIRE(wait_until(engine, [](const med9::Snapshot& s) {
+        return s.link.state == med9::CableState::OpenFailed;
+    }));
+
+    const auto before = engine.snapshot();
+    const int opens_before = open_calls.load(std::memory_order_acquire);
+    const std::uint64_t cmd_seq_before = before.completed_cmd_seq;
+
+    engine.post(med9::CmdConnectSecurity{});
+    REQUIRE(wait_until(engine, [&](const med9::Snapshot& s) {
+        return s.activity == med9::Activity::Idle && s.completed_cmd_seq > cmd_seq_before;
+    }));
+
+    const auto after = engine.snapshot();
+    CHECK(open_calls.load(std::memory_order_acquire) - opens_before == 1);
+    CHECK(after.last_error.find("Timed out") != std::string::npos);
 }

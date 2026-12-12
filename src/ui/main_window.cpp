@@ -64,10 +64,6 @@ bool has_new_warning_since_seq(
     return false;
 }
 
-std::uint64_t latest_log_seq(const Snapshot& snap) noexcept {
-    return snap.log.empty() ? 0U : snap.log.back().seq;
-}
-
 } // namespace
 
 MainWindow::MainWindow(Engine& engine, QWidget* parent)
@@ -330,9 +326,9 @@ void MainWindow::apply_snapshot(const Snapshot& snap) {
         flash_posted_pending_ = false;
     }
     if (identify_posted_pending_) {
-        // Clear pending lock once the worker transitions out of Idle or logs completion/error
+        // Clear pending lock once the worker transitions out of Idle or completes a command
         // (handles fast completions that return to Idle before the next 50 ms poll tick).
-        if (snap.activity != Activity::Idle || latest_log_seq(snap) > identify_posted_log_seq_) {
+        if (snap.activity != Activity::Idle || snap.completed_cmd_seq > identify_posted_cmd_seq_) {
             identify_posted_pending_ = false;
         }
     }
@@ -550,7 +546,7 @@ void MainWindow::on_identify() {
         return;
     }
     identify_posted_pending_ = true;
-    identify_posted_log_seq_ = latest_log_seq(live_snap);
+    identify_posted_cmd_seq_ = live_snap.completed_cmd_seq;
     apply_snapshot(live_snap);
     engine_.post(CmdConnectSecurity{});
 }

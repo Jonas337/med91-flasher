@@ -1,8 +1,13 @@
 #include "engine.hpp"
 
+#include <cstdint>
 #include <cstdio>
+#include <type_traits>
 
 static_assert(__cplusplus == 201703L, "engine_hpp_cxx17 must compile strictly as C++17.");
+static_assert(
+    std::is_same<decltype(med9::Snapshot::completed_cmd_seq), std::uint64_t>::value,
+    "Snapshot::completed_cmd_seq must be std::uint64_t under C++17.");
 
 int main() {
     med9::EngineConfig cfg;
@@ -29,6 +34,10 @@ int main() {
 
     if (snap.has_read_faults || snap.csv_recording_active || snap.abort_pending) {
         std::fprintf(stderr, "Expected initial Snapshot flags to be false\n");
+        return 1;
+    }
+    if (snap.completed_cmd_seq != 0U) {
+        std::fprintf(stderr, "Expected initial Snapshot::completed_cmd_seq == 0\n");
         return 1;
     }
     for (const med9::LogEntry& entry : snap.log) {

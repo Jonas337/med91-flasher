@@ -4,6 +4,7 @@
 #include "result.hpp"
 #include "transport.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -101,10 +102,12 @@ struct HostOpenResult {
     [[nodiscard]] bool ok() const noexcept { return port != nullptr; }
 };
 
-// Two-callback host seam for probing and opening raw CAN adapters (real OpenPort 2.0 or test double).
+// Host seam for probing and opening raw CAN adapters (real OpenPort 2.0 or test double).
 struct LinkHost {
     std::function<HostProbe()> probe;
     std::function<HostOpenResult(std::string_view endpoint_id)> open;
+    std::function<HostOpenResult(std::string_view endpoint_id, const std::atomic<bool>* cancel)>
+        open_cancellable;
 };
 
 [[nodiscard]] LinkHost make_openport_host();

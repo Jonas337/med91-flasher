@@ -33,19 +33,55 @@ struct Link::Impl {
         : host(lp::make_openport_host()),
           tp20(dest, &default_clock) {}
 
+    [[nodiscard]] bool has_open_callback() const noexcept {
+        return static_cast<bool>(host.open_cancellable) || static_cast<bool>(host.open);
+    }
+
+    [[nodiscard]] lp::HostOpenResult invoke_open(std::string_view endpoint_id) const {
+        if (host.open_cancellable) {
+            return host.open_cancellable(endpoint_id, tp20.abort_flag());
+        }
+        if (host.open) {
+            return host.open(endpoint_id);
+        }
+        lp::HostOpenResult out;
+        out.error = Error::device_open("No OpenPort 2.0 host configured.");
+        return out;
+    }
+
+    // Any non-Aborted open failure must report DeviceOpen so upper layers fail fast
+    // rather than retrying TP2.0 setup against a cable that could not be opened.
+    [[nodiscard]] static Error normalize_open_error(Error err) {
+        if (err.kind == ErrorKind::Aborted || err.kind == ErrorKind::DeviceOpen) {
+            return err;
+        }
+        std::string msg =
+            err.message.empty() ? "Failed to open OpenPort 2.0 cable" : std::move(err.message);
+        return Error::device_open(std::move(msg));
+    }
+
     Done ensure_open() {
         if (port != nullptr) {
             // Session-pinning invariant: never re-probe or hop cables while a handle is open.
             return ok();
         }
-        if (!host.open) {
+        if (tp20.aborted()) {
+            return Error::aborted("Aborted while opening OpenPort 2.0");
+        }
+        if (!has_open_callback()) {
             return Error::device_open("No OpenPort 2.0 host configured.");
         }
 
         if (!preferred_id.empty()) {
-            lp::HostOpenResult opened = host.open(preferred_id);
+            lp::HostOpenResult opened = invoke_open(preferred_id);
+            if (tp20.aborted()) {
+                if (opened.ok()) {
+                    opened.port->close();
+                }
+                return Error::aborted("Aborted while opening OpenPort 2.0");
+            }
             if (!opened.ok()) {
-                return std::move(opened.error);
+                return normalize_open_error(std::move(opened.error));
             }
             port = std::move(opened.port);
             active_id = preferred_id;
@@ -55,22 +91,37 @@ struct Link::Impl {
 
         if (host.probe) {
             const lp::HostProbe probed = host.probe();
+            if (tp20.aborted()) {
+                return Error::aborted("Aborted while opening OpenPort 2.0");
+            }
             std::optional<Error> first_open_err;
             bool first_open_is_searching = true;
             for (const auto& c : probed.choices) {
                 if (!c.ready) {
                     continue;
                 }
-                lp::HostOpenResult opened = host.open(c.id);
+                if (tp20.aborted()) {
+                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                }
+                lp::HostOpenResult opened = invoke_open(c.id);
+                if (tp20.aborted()) {
+                    if (opened.ok()) {
+                        opened.port->close();
+                    }
+                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                }
                 if (opened.ok()) {
                     port = std::move(opened.port);
                     active_id = c.id;
                     active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
                     return ok();
                 }
+                if (opened.error.kind == ErrorKind::Aborted) {
+                    return std::move(opened.error);
+                }
                 const bool is_searching = (opened.health == LinkHealth::Searching);
                 if (!first_open_err.has_value() || (first_open_is_searching && !is_searching)) {
-                    first_open_err = std::move(opened.error);
+                    first_open_err = normalize_open_error(std::move(opened.error));
                     first_open_is_searching = is_searching;
                 }
             }
@@ -102,9 +153,15 @@ struct Link::Impl {
             return Error::device_open(std::move(msg));
         }
 
-        lp::HostOpenResult opened = host.open({});
+        lp::HostOpenResult opened = invoke_open({});
+        if (tp20.aborted()) {
+            if (opened.ok()) {
+                opened.port->close();
+            }
+            return Error::aborted("Aborted while opening OpenPort 2.0");
+        }
         if (!opened.ok()) {
-            return std::move(opened.error);
+            return normalize_open_error(std::move(opened.error));
         }
         port = std::move(opened.port);
         active_id.clear();
@@ -146,7 +203,24 @@ struct Link::Impl {
         out.guidance = probed.guidance;
     }
 
-    LinkStatus finish_poll_vbatt(LinkStatus out, bool reprobe_on_drop) {
+    LinkStatus apply_initial_vbatt_connected(
+        LinkStatus out,
+        const Result<std::optional<std::uint32_t>>& vbatt) const {
+        out.health = LinkHealth::Connected;
+        out.active_id = active_id;
+        out.active_label = active_label;
+        if (vbatt.ok()) {
+            out.voltage = vbatt.value().has_value()
+                              ? VoltageReading::from_millivolts(*vbatt.value())
+                              : VoltageReading::unavailable();
+        } else {
+            capture_line("READ_VBATT failed on the open device: " + vbatt.error().message);
+            out.voltage = VoltageReading::read_failed(vbatt.error().message);
+        }
+        return out;
+    }
+
+    LinkStatus poll_open_port_vbatt(LinkStatus out) {
         const auto vbatt = port->read_vbatt();
         if (vbatt.ok()) {
             out.health = LinkHealth::Connected;
@@ -158,17 +232,10 @@ struct Link::Impl {
             return out;
         }
         if (vbatt.error().kind == ErrorKind::DeviceOpen) {
-            if (reprobe_on_drop) {
-                capture_line("READ_VBATT: the device is gone; closing the dead handle");
-            }
+            capture_line("READ_VBATT: the device is gone; closing the dead handle");
             close_impl();
-            if (reprobe_on_drop) {
-                const lp::HostProbe after_drop = host.probe ? host.probe() : lp::HostProbe{};
-                apply_unconnected_probe(out, after_drop);
-            } else {
-                out.health = LinkHealth::Searching;
-                out.voltage = VoltageReading::unavailable();
-            }
+            const lp::HostProbe after_drop = host.probe ? host.probe() : lp::HostProbe{};
+            apply_unconnected_probe(out, after_drop);
             return out;
         }
         capture_line("READ_VBATT failed on the open device: " + vbatt.error().message);
@@ -223,6 +290,12 @@ LinkStatus Link::poll() {
     out.preferred_id = impl_->preferred_id;
     impl_->device_lost = false;
 
+    if (impl_->tp20.aborted()) {
+        out.health = LinkHealth::Searching;
+        out.voltage = VoltageReading::unavailable();
+        return out;
+    }
+
     const lp::HostProbe probed = impl_->host.probe ? impl_->host.probe() : lp::HostProbe{};
     out.choices = probed.choices;
 
@@ -237,8 +310,14 @@ LinkStatus Link::poll() {
             // Unplugged while idle: drop the dead handle in one tick with no "Read failed" flicker.
             impl_->close_impl();
         } else {
-            return impl_->finish_poll_vbatt(std::move(out), true);
+            return impl_->poll_open_port_vbatt(std::move(out));
         }
+    }
+
+    if (impl_->tp20.aborted()) {
+        out.health = LinkHealth::Searching;
+        out.voltage = VoltageReading::unavailable();
+        return out;
     }
 
     if (!impl_->preferred_id.empty()) {
@@ -266,13 +345,21 @@ LinkStatus Link::poll() {
             out.voltage = VoltageReading::unavailable();
             return out;
         }
-        if (!impl_->host.open) {
+        if (!impl_->has_open_callback()) {
             out.health = LinkHealth::Searching;
             out.voltage = VoltageReading::unavailable();
             return out;
         }
 
-        lp::HostOpenResult opened = impl_->host.open(target->id);
+        lp::HostOpenResult opened = impl_->invoke_open(target->id);
+        if (impl_->tp20.aborted() || (!opened.ok() && opened.error.kind == ErrorKind::Aborted)) {
+            if (opened.ok()) {
+                opened.port->close();
+            }
+            out.health = LinkHealth::Searching;
+            out.voltage = VoltageReading::unavailable();
+            return out;
+        }
         if (!opened.ok()) {
             out.health = (opened.health == LinkHealth::Connected) ? LinkHealth::OpenFailed : opened.health;
             out.guidance = opened.guidance.empty() ? opened.error.message : opened.guidance;
@@ -280,13 +367,28 @@ LinkStatus Link::poll() {
             return out;
         }
 
+        const auto vbatt = opened.port->read_vbatt();
+        if (impl_->tp20.aborted() || (!vbatt.ok() && vbatt.error().kind == ErrorKind::Aborted)) {
+            opened.port->close();
+            out.health = LinkHealth::Searching;
+            out.voltage = VoltageReading::unavailable();
+            return out;
+        }
+        if (!vbatt.ok() && vbatt.error().kind == ErrorKind::DeviceOpen) {
+            opened.port->close();
+            out.health = LinkHealth::OpenFailed;
+            out.guidance = vbatt.error().message;
+            out.voltage = VoltageReading::unavailable(vbatt.error().message);
+            return out;
+        }
+
         impl_->port = std::move(opened.port);
         impl_->active_id = target->id;
         impl_->active_label = !opened.label.empty() ? std::move(opened.label) : target->label;
-        return impl_->finish_poll_vbatt(std::move(out), false);
+        return impl_->apply_initial_vbatt_connected(std::move(out), vbatt);
     }
 
-    if (!impl_->host.open) {
+    if (!impl_->has_open_callback()) {
         out.health = LinkHealth::Searching;
         out.voltage = VoltageReading::unavailable();
         return out;
@@ -294,27 +396,69 @@ LinkStatus Link::poll() {
 
     bool tried_ready = false;
     std::optional<lp::HostOpenResult> best_fail;
+    auto record_best_fail = [&](lp::HostOpenResult fail) {
+        if (!best_fail.has_value() ||
+            (best_fail->health == LinkHealth::Searching && fail.health != LinkHealth::Searching)) {
+            best_fail = std::move(fail);
+        }
+    };
+
     for (const auto& c : probed.choices) {
         if (!c.ready) {
             continue;
         }
+        if (impl_->tp20.aborted()) {
+            out.health = LinkHealth::Searching;
+            out.voltage = VoltageReading::unavailable();
+            return out;
+        }
         tried_ready = true;
-        lp::HostOpenResult opened = impl_->host.open(c.id);
-        if (opened.ok()) {
-            impl_->port = std::move(opened.port);
-            impl_->active_id = c.id;
-            impl_->active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
-            return impl_->finish_poll_vbatt(std::move(out), false);
+        lp::HostOpenResult opened = impl_->invoke_open(c.id);
+        if (impl_->tp20.aborted() || (!opened.ok() && opened.error.kind == ErrorKind::Aborted)) {
+            if (opened.ok()) {
+                opened.port->close();
+            }
+            out.health = LinkHealth::Searching;
+            out.voltage = VoltageReading::unavailable();
+            return out;
         }
-        if (!best_fail.has_value() ||
-            (best_fail->health == LinkHealth::Searching && opened.health != LinkHealth::Searching)) {
-            best_fail = std::move(opened);
+        if (!opened.ok()) {
+            record_best_fail(std::move(opened));
+            continue;
         }
+
+        const auto vbatt = opened.port->read_vbatt();
+        if (impl_->tp20.aborted() || (!vbatt.ok() && vbatt.error().kind == ErrorKind::Aborted)) {
+            opened.port->close();
+            out.health = LinkHealth::Searching;
+            out.voltage = VoltageReading::unavailable();
+            return out;
+        }
+        if (!vbatt.ok() && vbatt.error().kind == ErrorKind::DeviceOpen) {
+            opened.port->close();
+            lp::HostOpenResult drop_fail;
+            drop_fail.health = LinkHealth::OpenFailed;
+            drop_fail.guidance = vbatt.error().message;
+            drop_fail.error = vbatt.error();
+            record_best_fail(std::move(drop_fail));
+            continue;
+        }
+
+        impl_->port = std::move(opened.port);
+        impl_->active_id = c.id;
+        impl_->active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
+        return impl_->apply_initial_vbatt_connected(std::move(out), vbatt);
     }
 
     if (!tried_ready) {
         out.health = (probed.health == LinkHealth::Connected) ? LinkHealth::Searching : probed.health;
         out.guidance = probed.guidance;
+        out.voltage = VoltageReading::unavailable();
+        return out;
+    }
+
+    if (!best_fail.has_value()) {
+        out.health = LinkHealth::Searching;
         out.voltage = VoltageReading::unavailable();
         return out;
     }

@@ -84,10 +84,6 @@ MeasuringRow make_empty_row(const MeasuringItem& item) {
     return row;
 }
 
-std::uint64_t latest_log_seq(const Snapshot& snap) noexcept {
-    return snap.log.empty() ? 0U : snap.log.back().seq;
-}
-
 } // namespace
 
 AvailableMeasurementsModel::AvailableMeasurementsModel(QObject* parent)
@@ -378,7 +374,7 @@ void MeasuringDialog::open_and_sync(const Snapshot& snap) {
     search_edit_.setFocus();
     if (!snap.has_identity && snap.gates.can_identify) {
         identify_pending_ = true;
-        identify_posted_log_seq_ = latest_log_seq(snap);
+        identify_posted_cmd_seq_ = snap.completed_cmd_seq;
         local_notice_ = "Identifying ECU (read-only) to match measurement labels...";
         local_notice_tone_ = Tone::Neutral;
         apply_styled_label(status_label_, {local_notice_, local_notice_tone_});
@@ -391,14 +387,12 @@ void MeasuringDialog::apply_snapshot(const Snapshot& snap) {
     const bool was_identifying = (last_activity_ == Activity::Identifying);
     const bool identity_arrived = snap.has_identity && !last_has_identity_;
     const bool error_changed = !snap.last_error.empty() && snap.last_error != last_error_;
-    const std::uint64_t latest_seq = latest_log_seq(snap);
 
     is_measuring_ = (snap.activity == Activity::Measuring);
     can_measure_ = snap.gates.can_measure;
 
     if (start_pending_) {
-        if (is_measuring_ || snap.activity != Activity::Idle ||
-            !snap.last_error.empty() || latest_seq > start_posted_log_seq_) {
+        if (snap.activity != Activity::Idle || snap.completed_cmd_seq > start_posted_cmd_seq_) {
             start_pending_ = false;
         }
     }
@@ -432,11 +426,11 @@ void MeasuringDialog::apply_snapshot(const Snapshot& snap) {
         (was_identifying && snap.activity == Activity::Idle) ||
         identity_arrived ||
         (identify_pending_ && snap.activity == Activity::Idle &&
-         (snap.has_identity || !snap.last_error.empty() || latest_seq > identify_posted_log_seq_));
+         snap.completed_cmd_seq > identify_posted_cmd_seq_);
     if (identify_finished) {
         identify_pending_ = false;
         local_notice_.clear();
-    } else if (was_identifying && snap.activity != Activity::Identifying) {
+    } else if (identify_pending_ && snap.activity != Activity::Idle) {
         identify_pending_ = false;
     }
     if (error_changed) {
@@ -702,7 +696,7 @@ void MeasuringDialog::on_start_stop() {
 
     start_pending_ = true;
     stop_pending_ = false;
-    start_posted_log_seq_ = latest_log_seq(live_snap);
+    start_posted_cmd_seq_ = live_snap.completed_cmd_seq;
     local_notice_.clear();
     apply_styled_label(status_label_, {"Starting live data...", Tone::Neutral});
     update_controls_state();

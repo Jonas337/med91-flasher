@@ -92,6 +92,7 @@ public:
     }
 
     [[nodiscard]] bool aborted() const noexcept;
+    [[nodiscard]] const std::atomic<bool>* abort_flag() const noexcept { return abort_flag_; }
     [[nodiscard]] std::uint8_t block_size() const noexcept { return block_size_; }
     [[nodiscard]] double t3_gap() const noexcept { return t3_gap_; }
 

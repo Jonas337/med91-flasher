@@ -59,7 +59,7 @@ private:
     bool write_dialog_open_ = false;
     bool flash_posted_pending_ = false;
     bool identify_posted_pending_ = false;
-    std::uint64_t identify_posted_log_seq_ = 0U;
+    std::uint64_t identify_posted_cmd_seq_ = 0U;
     bool cable_combo_initialized_ = false;
     bool log_expanded_ = false;
     bool log_has_unseen_warning_ = false;

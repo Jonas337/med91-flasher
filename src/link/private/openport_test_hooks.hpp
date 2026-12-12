@@ -4,12 +4,14 @@
 #include "private/can_port.hpp"
 #include "transport.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
 
 namespace openport2 {
 class Device;
+struct Status;
 } // namespace openport2
 
 namespace med9::link_private {
@@ -44,6 +46,10 @@ struct OpenPortTestAccess {
     [[nodiscard]] static bool is_truncated_reply(std::span<const std::uint8_t> buf) noexcept;
     [[nodiscard]] static std::unique_ptr<CanPort> wrap_openport_device(
         std::unique_ptr<openport2::Device> dev);
+    [[nodiscard]] static HostOpenResult open_openport_for_test(
+        const openport2::Status& open_status,
+        std::unique_ptr<openport2::Device> dev,
+        const std::atomic<bool>* cancel = nullptr);
 };
 
 } // namespace med9::link_private

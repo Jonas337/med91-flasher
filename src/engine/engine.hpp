@@ -221,6 +221,7 @@ struct Snapshot {
     bool faults_reread_ok = true;
     FreezeFrameSnapshot freeze_frame;
     bool abort_pending = false;
+    std::uint64_t completed_cmd_seq = 0;
     std::vector<LogEntry> log;
 };
 

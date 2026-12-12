@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -33,12 +34,19 @@ constexpr std::uint32_t kCan500k = 500'000U;
         case openport2::Err::Timeout:
         case openport2::Err::ProtocolError:
         case openport2::Err::InvalidArgument:
+        case openport2::Err::Cancelled:
             return false;
     }
     return false;
 }
 
-[[nodiscard]] Error map_status_error(const openport2::Status& st, std::string_view op_name) {
+[[nodiscard]] bool is_cancelled(const std::atomic<bool>* cancel) noexcept {
+    return cancel != nullptr && cancel->load(std::memory_order_acquire);
+}
+
+[[nodiscard]] std::string format_status_message(
+    const openport2::Status& st,
+    std::string_view op_name) {
     std::string msg;
     if (!op_name.empty()) {
         msg.append(op_name);
@@ -50,10 +58,28 @@ constexpr std::uint32_t kCan500k = 500'000U;
         msg.append(st.guidance);
         msg.push_back(')');
     }
+    return msg;
+}
+
+[[nodiscard]] Error map_status_error(const openport2::Status& st, std::string_view op_name) {
+    std::string msg = format_status_message(st, op_name);
+    if (st.err == openport2::Err::Cancelled) {
+        return Error::aborted(std::move(msg));
+    }
     if (is_disconnect_err(st.err)) {
         return Error::device_open(std::move(msg));
     }
     return Error::link(std::move(msg));
+}
+
+// Open and initial filter setup run before any CAN traffic; classifying every non-cancelled
+// failure as DeviceOpen lets upper layers fail fast instead of retrying TP2.0 setup.
+[[nodiscard]] Error map_open_status_error(const openport2::Status& st, std::string_view op_name) {
+    std::string msg = format_status_message(st, op_name);
+    if (st.err == openport2::Err::Cancelled) {
+        return Error::aborted(std::move(msg));
+    }
+    return Error::device_open(std::move(msg));
 }
 
 [[nodiscard]] LinkHealth map_probe_summary(openport2::ProbeSummary summary) noexcept {
@@ -95,6 +121,7 @@ constexpr std::uint32_t kCan500k = 500'000U;
             return LinkHealth::Busy;
         case openport2::Err::Ok:
         case openport2::Err::NotFound:
+        case openport2::Err::Cancelled:
             return LinkHealth::Searching;
         case openport2::Err::Timeout:
         case openport2::Err::Disconnected:
@@ -261,6 +288,66 @@ private:
     std::deque<CanFrame> echo_ring_;
 };
 
+[[nodiscard]] HostOpenResult finish_openport_open(
+    const openport2::Status& open_st,
+    std::unique_ptr<openport2::Device> dev,
+    const std::atomic<bool>* cancel) {
+    HostOpenResult out;
+    if (!open_st.ok()) {
+        out.health = map_open_error_health(open_st.err);
+        out.guidance = open_st.guidance;
+        out.error = map_open_status_error(open_st, "OpenPort 2.0 open");
+        return out;
+    }
+    if (dev == nullptr) {
+        out.health = LinkHealth::OpenFailed;
+        out.error = Error::device_open("OpenPort 2.0 open: device handle missing");
+        return out;
+    }
+    if (is_cancelled(cancel)) {
+        dev->close();
+        out.health = LinkHealth::Searching;
+        out.error = Error::aborted("OpenPort 2.0 open cancelled");
+        return out;
+    }
+
+    // Install a pass-all raw CAN filter (mask=0, pattern=0) and flush stale RX frames.
+    std::uint32_t filter_id = 0U;
+    const openport2::Status f_st = dev->add_pass_filter(0U, 0U, filter_id);
+    if (!f_st.ok()) {
+        dev->close();
+        if (is_cancelled(cancel) && f_st.err != openport2::Err::Cancelled) {
+            out.health = LinkHealth::Searching;
+            out.error = Error::aborted("OpenPort 2.0 filter setup cancelled");
+            return out;
+        }
+        out.health = map_open_error_health(f_st.err);
+        out.guidance = f_st.guidance;
+        out.error = map_open_status_error(f_st, "OpenPort 2.0 filter setup");
+        return out;
+    }
+    if (is_cancelled(cancel)) {
+        dev->close();
+        out.health = LinkHealth::Searching;
+        out.error = Error::aborted("OpenPort 2.0 open cancelled");
+        return out;
+    }
+    dev->clear_rx();
+
+    out.label = std::string(dev->label());
+    out.health = LinkHealth::Connected;
+    out.port = std::make_unique<OpenPortCanPort>(std::move(dev));
+    return out;
+}
+
+[[nodiscard]] HostOpenResult open_openport_endpoint(
+    std::string_view endpoint_id,
+    const std::atomic<bool>* cancel) {
+    std::unique_ptr<openport2::Device> dev;
+    const openport2::Status st = openport2::Device::open(dev, kCan500k, endpoint_id, cancel);
+    return finish_openport_open(st, std::move(dev), cancel);
+}
+
 } // namespace
 
 bool echo_ring_take(
@@ -293,6 +380,13 @@ std::unique_ptr<CanPort> OpenPortTestAccess::wrap_openport_device(
     return std::make_unique<OpenPortCanPort>(std::move(dev));
 }
 
+HostOpenResult OpenPortTestAccess::open_openport_for_test(
+    const openport2::Status& open_status,
+    std::unique_ptr<openport2::Device> dev,
+    const std::atomic<bool>* cancel) {
+    return finish_openport_open(open_status, std::move(dev), cancel);
+}
+
 LinkHost make_openport_host() {
     LinkHost host;
     host.probe = []() -> HostProbe {
@@ -314,32 +408,12 @@ LinkHost make_openport_host() {
     };
 
     host.open = [](std::string_view endpoint_id) -> HostOpenResult {
-        HostOpenResult out;
-        std::unique_ptr<openport2::Device> dev;
-        const openport2::Status st = openport2::Device::open(dev, kCan500k, endpoint_id);
-        if (!st.ok()) {
-            out.health = map_open_error_health(st.err);
-            out.guidance = st.guidance;
-            out.error = map_status_error(st, "OpenPort 2.0 open");
-            return out;
-        }
+        return open_openport_endpoint(endpoint_id, nullptr);
+    };
 
-        // Install a pass-all raw CAN filter (mask=0, pattern=0) and flush stale RX frames.
-        std::uint32_t filter_id = 0U;
-        const openport2::Status f_st = dev->add_pass_filter(0U, 0U, filter_id);
-        if (!f_st.ok()) {
-            dev->close();
-            out.health = map_open_error_health(f_st.err);
-            out.guidance = f_st.guidance;
-            out.error = map_status_error(f_st, "OpenPort 2.0 filter setup");
-            return out;
-        }
-        dev->clear_rx();
-
-        out.label = std::string(dev->label());
-        out.health = LinkHealth::Connected;
-        out.port = std::make_unique<OpenPortCanPort>(std::move(dev));
-        return out;
+    host.open_cancellable = [](std::string_view endpoint_id,
+                               const std::atomic<bool>* cancel) -> HostOpenResult {
+        return open_openport_endpoint(endpoint_id, cancel);
     };
 
     return host;

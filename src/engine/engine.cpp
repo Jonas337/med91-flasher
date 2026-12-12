@@ -25,6 +25,7 @@ namespace {
 constexpr std::size_t kMaxLogEntries = 200U;
 constexpr auto kProdSearchingPollInterval = std::chrono::milliseconds(500);
 constexpr auto kProdConnectedPollInterval = std::chrono::milliseconds(1500);
+constexpr auto kProdOpenFailedPollInterval = std::chrono::milliseconds(2000);
 constexpr auto kTestIdlePollInterval = std::chrono::milliseconds(25);
 
 } // namespace
@@ -83,9 +84,13 @@ std::chrono::milliseconds Engine::Impl::current_idle_poll_interval() const {
         return kTestIdlePollInterval;
     }
     const std::lock_guard<std::mutex> lock(state_mutex);
-    return state.link.state == CableState::Connected
-               ? kProdConnectedPollInterval
-               : kProdSearchingPollInterval;
+    if (state.link.state == CableState::Connected) {
+        return kProdConnectedPollInterval;
+    }
+    if (state.link.state == CableState::OpenFailed) {
+        return kProdOpenFailedPollInterval;
+    }
+    return kProdSearchingPollInterval;
 }
 
 void Engine::Impl::append_log_locked(LogLevel level, std::string_view text) {
@@ -201,8 +206,10 @@ void Engine::Impl::poll_idle_link() {
             if (snap_link.state == CableState::Connected || snap_link.state == CableState::Searching) {
                 last_logged_link_issue.clear();
             } else {
+                // Keep the lower-level open detail (endpoint label + OS error code) in the log
+                // while leaving snap_link.guidance concise for the UI banner.
                 const std::string& detail =
-                    !snap_link.guidance.empty() ? snap_link.guidance : snap_v.detail;
+                    !snap_v.detail.empty() ? snap_v.detail : snap_link.guidance;
                 std::string issue_msg;
                 LogLevel level = LogLevel::Error;
                 switch (snap_link.state) {
@@ -307,11 +314,13 @@ void Engine::Impl::handle_select_cable(const CmdSelectCable& cmd) {
     }
 
     bool queue_empty = false;
+    bool stopping = false;
     {
         const std::lock_guard<std::mutex> qlock(queue_mutex);
         queue_empty = queue.empty();
+        stopping = stop_requested.load(std::memory_order_acquire);
     }
-    if (link_ptr != nullptr && queue_empty) {
+    if (link_ptr != nullptr && queue_empty && !stopping) {
         poll_idle_link();
     }
 }
@@ -425,11 +434,16 @@ void Engine::Impl::worker_loop() {
         }
 
         if (next.has_value()) {
+            const auto mark_completed = [this]() {
+                const std::lock_guard<std::mutex> lock(state_mutex);
+                ++state.completed_cmd_seq;
+            };
             const bool is_control =
                 std::holds_alternative<CmdCancelFlash>(next->cmd) ||
                 std::holds_alternative<CmdStopMeasuring>(next->cmd);
             if (!is_control && next->seq <= aborted_up_to_seq.load(std::memory_order_seq_cst)) {
                 resolve_aborted_command(next->cmd);
+                mark_completed();
                 continue;
             }
             if (!is_control) {
@@ -444,10 +458,12 @@ void Engine::Impl::worker_loop() {
                     abort_pending.store(true, std::memory_order_seq_cst);
                     abort_requested.store(true, std::memory_order_seq_cst);
                     resolve_aborted_command(next->cmd);
+                    mark_completed();
                     continue;
                 }
             }
             dispatch_command(std::move(next->cmd));
+            mark_completed();
         } else if (timed_out) {
             poll_idle_link();
         }

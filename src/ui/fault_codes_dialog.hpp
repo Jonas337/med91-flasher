@@ -68,8 +68,8 @@ private:
     EcuIdentity last_identity_;
     FreezeFrameSnapshot last_freeze_;
     std::string last_error_;
-    std::uint64_t command_posted_log_seq_ = 0U;
-    std::uint64_t identify_posted_log_seq_ = 0U;
+    std::uint64_t command_posted_cmd_seq_ = 0U;
+    std::uint64_t identify_posted_cmd_seq_ = 0U;
     std::string local_notice_;
     Tone local_notice_tone_ = Tone::Neutral;
 
