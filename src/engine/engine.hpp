@@ -50,6 +50,7 @@ enum class CableState {
     DriverBlocked,
     PermissionDenied,
     Busy,
+    OpenFailed,
 };
 
 struct CableOption {

@@ -81,6 +81,19 @@ TEST_CASE("ui_format: cable badge, guidance, and progressive picker visibility")
     busy.state = med9::CableState::Busy;
     CHECK(med9::ui::format_cable_badge(busy).tone == med9::ui::Tone::Warning);
     CHECK(med9::ui::format_cable_guidance(busy).tone == med9::ui::Tone::Warning);
+
+    // Open/handshake failure surfaces distinct error badge + detail (never masked as Searching).
+    med9::LinkSnapshot open_fail;
+    open_fail.state = med9::CableState::OpenFailed;
+    open_fail.guidance = "OpenPort 2.0 open: Timed out waiting for OpenPort 2.0 reply";
+    auto fail_badge = med9::ui::format_cable_badge(open_fail);
+    auto fail_guide = med9::ui::format_cable_guidance(open_fail);
+    CHECK(fail_badge.tone == med9::ui::Tone::Error);
+    CHECK(contains_ci(fail_badge.text, "open failed"));
+    CHECK(fail_guide.tone == med9::ui::Tone::Error);
+    CHECK(contains_ci(fail_guide.text, "Timed out"));
+    open_fail.guidance.clear();
+    CHECK(!med9::ui::format_cable_guidance(open_fail).text.empty());
 }
 
 TEST_CASE("ui_format: voltage readout and write hint") {

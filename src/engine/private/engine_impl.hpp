@@ -67,6 +67,7 @@ struct Engine::Impl {
     Link* link_ptr = nullptr;
     std::unique_ptr<diag::DiagSession> diag_session;
     std::string selected_cable_id;
+    std::string last_logged_link_issue;
     std::optional<diag::EngineFamily> detected_family;
 
     std::thread worker;

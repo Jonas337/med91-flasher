@@ -279,6 +279,8 @@ CableState to_cable_state(LinkHealth health) noexcept {
             return CableState::PermissionDenied;
         case LinkHealth::Busy:
             return CableState::Busy;
+        case LinkHealth::OpenFailed:
+            return CableState::OpenFailed;
     }
     return CableState::Searching;
 }

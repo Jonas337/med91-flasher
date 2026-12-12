@@ -77,6 +77,8 @@ StyledText format_cable_badge(const LinkSnapshot& link) {
         return {"OpenPort 2.0 permission denied", Tone::Error};
     case CableState::Busy:
         return {"OpenPort 2.0 in use", Tone::Warning};
+    case CableState::OpenFailed:
+        return {"OpenPort 2.0 open failed", Tone::Error};
     }
     return {"Searching for OpenPort 2.0...", Tone::Neutral};
 }
@@ -115,6 +117,13 @@ StyledText format_cable_guidance(const LinkSnapshot& link) {
                 ? link.guidance
                 : std::string{"Close any other application using the OpenPort 2.0 cable."},
             Tone::Warning,
+        };
+    case CableState::OpenFailed:
+        return {
+            !link.guidance.empty()
+                ? link.guidance
+                : std::string{"Failed to initialize the OpenPort 2.0 cable. Check the driver and reconnect."},
+            Tone::Error,
         };
     }
     return {"", Tone::Neutral};

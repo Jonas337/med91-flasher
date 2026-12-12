@@ -55,18 +55,27 @@ struct Link::Impl {
 
         if (host.probe) {
             const lp::HostProbe probed = host.probe();
+            std::optional<Error> first_open_err;
+            bool first_open_is_searching = true;
             for (const auto& c : probed.choices) {
                 if (!c.ready) {
                     continue;
                 }
                 lp::HostOpenResult opened = host.open(c.id);
-                if (!opened.ok()) {
-                    return std::move(opened.error);
+                if (opened.ok()) {
+                    port = std::move(opened.port);
+                    active_id = c.id;
+                    active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
+                    return ok();
                 }
-                port = std::move(opened.port);
-                active_id = c.id;
-                active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
-                return ok();
+                const bool is_searching = (opened.health == LinkHealth::Searching);
+                if (!first_open_err.has_value() || (first_open_is_searching && !is_searching)) {
+                    first_open_err = std::move(opened.error);
+                    first_open_is_searching = is_searching;
+                }
+            }
+            if (first_open_err.has_value()) {
+                return std::move(*first_open_err);
             }
             std::string msg;
             switch (probed.health) {
@@ -78,6 +87,9 @@ struct Link::Impl {
                     break;
                 case LinkHealth::Busy:
                     msg = "OpenPort 2.0 cable is in use by another application";
+                    break;
+                case LinkHealth::OpenFailed:
+                    msg = "Failed to open OpenPort 2.0 cable";
                     break;
                 case LinkHealth::Searching:
                 case LinkHealth::Connected:
@@ -119,7 +131,8 @@ struct Link::Impl {
             if (!target->ready) {
                 out.health = (target->issue == LinkHealth::DriverBlocked ||
                               target->issue == LinkHealth::PermissionDenied ||
-                              target->issue == LinkHealth::Busy)
+                              target->issue == LinkHealth::Busy ||
+                              target->issue == LinkHealth::OpenFailed)
                                  ? target->issue
                                  : LinkHealth::Searching;
                 out.guidance = target->guidance.empty() ? probed.guidance : target->guidance;
@@ -228,8 +241,8 @@ LinkStatus Link::poll() {
         }
     }
 
-    const CableChoice* target = nullptr;
     if (!impl_->preferred_id.empty()) {
+        const CableChoice* target = nullptr;
         for (const auto& c : probed.choices) {
             if (c.id == impl_->preferred_id) {
                 target = &c;
@@ -245,26 +258,32 @@ LinkStatus Link::poll() {
         if (!target->ready) {
             out.health = (target->issue == LinkHealth::DriverBlocked ||
                           target->issue == LinkHealth::PermissionDenied ||
-                          target->issue == LinkHealth::Busy)
+                          target->issue == LinkHealth::Busy ||
+                          target->issue == LinkHealth::OpenFailed)
                              ? target->issue
                              : LinkHealth::Searching;
             out.guidance = target->guidance.empty() ? probed.guidance : target->guidance;
             out.voltage = VoltageReading::unavailable();
             return out;
         }
-    } else {
-        for (const auto& c : probed.choices) {
-            if (c.ready) {
-                target = &c;
-                break;
-            }
-        }
-        if (target == nullptr) {
-            out.health = (probed.health == LinkHealth::Connected) ? LinkHealth::Searching : probed.health;
-            out.guidance = probed.guidance;
+        if (!impl_->host.open) {
+            out.health = LinkHealth::Searching;
             out.voltage = VoltageReading::unavailable();
             return out;
         }
+
+        lp::HostOpenResult opened = impl_->host.open(target->id);
+        if (!opened.ok()) {
+            out.health = (opened.health == LinkHealth::Connected) ? LinkHealth::OpenFailed : opened.health;
+            out.guidance = opened.guidance.empty() ? opened.error.message : opened.guidance;
+            out.voltage = VoltageReading::unavailable(opened.error.message);
+            return out;
+        }
+
+        impl_->port = std::move(opened.port);
+        impl_->active_id = target->id;
+        impl_->active_label = !opened.label.empty() ? std::move(opened.label) : target->label;
+        return impl_->finish_poll_vbatt(std::move(out), false);
     }
 
     if (!impl_->host.open) {
@@ -273,19 +292,37 @@ LinkStatus Link::poll() {
         return out;
     }
 
-    lp::HostOpenResult opened = impl_->host.open(target->id);
-    if (!opened.ok()) {
-        out.health = (opened.health == LinkHealth::Connected) ? LinkHealth::Searching : opened.health;
-        out.guidance = opened.guidance.empty() ? opened.error.message : opened.guidance;
-        out.voltage = VoltageReading::unavailable(opened.error.message);
+    bool tried_ready = false;
+    std::optional<lp::HostOpenResult> best_fail;
+    for (const auto& c : probed.choices) {
+        if (!c.ready) {
+            continue;
+        }
+        tried_ready = true;
+        lp::HostOpenResult opened = impl_->host.open(c.id);
+        if (opened.ok()) {
+            impl_->port = std::move(opened.port);
+            impl_->active_id = c.id;
+            impl_->active_label = !opened.label.empty() ? std::move(opened.label) : c.label;
+            return impl_->finish_poll_vbatt(std::move(out), false);
+        }
+        if (!best_fail.has_value() ||
+            (best_fail->health == LinkHealth::Searching && opened.health != LinkHealth::Searching)) {
+            best_fail = std::move(opened);
+        }
+    }
+
+    if (!tried_ready) {
+        out.health = (probed.health == LinkHealth::Connected) ? LinkHealth::Searching : probed.health;
+        out.guidance = probed.guidance;
+        out.voltage = VoltageReading::unavailable();
         return out;
     }
 
-    impl_->port = std::move(opened.port);
-    impl_->active_id = target->id;
-    impl_->active_label = !opened.label.empty() ? std::move(opened.label) : target->label;
-
-    return impl_->finish_poll_vbatt(std::move(out), false);
+    out.health = (best_fail->health == LinkHealth::Connected) ? LinkHealth::OpenFailed : best_fail->health;
+    out.guidance = best_fail->guidance.empty() ? best_fail->error.message : best_fail->guidance;
+    out.voltage = VoltageReading::unavailable(best_fail->error.message);
+    return out;
 }
 
 Result<ChannelInfo> Link::channel_setup() {

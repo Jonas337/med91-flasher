@@ -95,14 +95,15 @@ constexpr std::uint32_t kCan500k = 500'000U;
             return LinkHealth::Busy;
         case openport2::Err::Ok:
         case openport2::Err::NotFound:
+            return LinkHealth::Searching;
         case openport2::Err::Timeout:
         case openport2::Err::Disconnected:
         case openport2::Err::ProtocolError:
         case openport2::Err::InvalidArgument:
         case openport2::Err::IoError:
-            return LinkHealth::Searching;
+            return LinkHealth::OpenFailed;
     }
-    return LinkHealth::Searching;
+    return LinkHealth::OpenFailed;
 }
 
 class OpenPortCanPort final : public CanPort {

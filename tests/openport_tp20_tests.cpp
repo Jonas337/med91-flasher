@@ -1679,3 +1679,108 @@ TEST_CASE("OpenPortCanPort::read_can(0) drains past buffered TX echoes to return
 
     port->close();
 }
+
+TEST_CASE("Link auto-select falls back across failing ready choices and surfaces OpenFailed") {
+    EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
+    capture_guard.set(
+        (std::filesystem::temp_directory_path() / "med9_nonexistent_tp20_test_dir" / "cap.log").string());
+
+    // 1. First ready choice fails open (OpenFailed), second succeeds -> Link::poll() connects to second.
+    {
+        std::vector<std::string> opened_ids;
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"bad-iface", "OpenPort 2.0 (WinUSB #0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"good-iface", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [&](std::string_view id) {
+            opened_ids.emplace_back(id);
+            lp::HostOpenResult res;
+            if (id == "bad-iface") {
+                res.health = med9::LinkHealth::OpenFailed;
+                res.error = med9::Error::device_open("OpenPort 2.0 open: no bulk endpoints");
+                return res;
+            }
+            auto st = std::make_shared<MockState>();
+            st->vbatt = std::optional<std::uint32_t>{12500U};
+            res.health = med9::LinkHealth::Connected;
+            res.label = "OpenPort 2.0 (COM4)";
+            res.port = std::make_unique<MockCanPort>(std::move(st));
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::Connected);
+        CHECK(s.active_id == "good-iface");
+        CHECK(s.voltage == med9::VoltageReading::from_millivolts(12500U));
+        REQUIRE(opened_ids.size() == 2U);
+        CHECK(opened_ids[0] == "bad-iface");
+        CHECK(opened_ids[1] == "good-iface");
+    }
+
+    // 2. Auto-select ensure_open() (via read_voltage()) also falls back to second ready choice.
+    {
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"bad-iface", "OpenPort 2.0 (WinUSB #0)", true, med9::LinkHealth::Searching, {}},
+                med9::CableChoice{"good-iface", "OpenPort 2.0 (COM4)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [](std::string_view id) {
+            lp::HostOpenResult res;
+            if (id == "bad-iface") {
+                res.health = med9::LinkHealth::OpenFailed;
+                res.error = med9::Error::device_open("OpenPort 2.0 open: timed out");
+                return res;
+            }
+            auto st = std::make_shared<MockState>();
+            st->vbatt = std::optional<std::uint32_t>{12600U};
+            res.health = med9::LinkHealth::Connected;
+            res.label = "OpenPort 2.0 (COM4)";
+            res.port = std::make_unique<MockCanPort>(std::move(st));
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto v = link->read_voltage();
+        CHECK(v == med9::VoltageReading::from_millivolts(12600U));
+    }
+
+    // 3. When all ready choices fail with OpenFailed, poll() reports OpenFailed (not Searching) with detail.
+    {
+        lp::LinkHost host;
+        host.probe = []() {
+            lp::HostProbe p;
+            p.health = med9::LinkHealth::Searching;
+            p.choices = {
+                med9::CableChoice{"ep-1", "OpenPort 2.0 (openport.sys)", true, med9::LinkHealth::Searching, {}},
+            };
+            return p;
+        };
+        host.open = [](std::string_view) {
+            lp::HostOpenResult res;
+            res.health = med9::LinkHealth::OpenFailed;
+            res.error = med9::Error::device_open("OpenPort 2.0 open: Timed out waiting for OpenPort 2.0 reply");
+            return res;
+        };
+
+        VirtualTestClock clock;
+        auto link = lp::OpenPortTestAccess::create_with_host(0x01U, std::move(host), &clock);
+        const auto s = link->poll();
+        CHECK(s.health == med9::LinkHealth::OpenFailed);
+        CHECK(s.guidance.find("Timed out") != std::string::npos);
+        CHECK(s.voltage.kind == med9::VoltageKind::Unavailable);
+    }
+}

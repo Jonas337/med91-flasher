@@ -2145,3 +2145,82 @@ TEST_CASE("Engine filters out-of-range and duplicate raw measuring groups and sh
     }
     CHECK(probe->close_calls.load() >= 1U);
 }
+
+TEST_CASE("Engine idle poll surfaces OpenFailed and deduplicates link issue logs") {
+    struct MockPort final : med9::link_private::CanPort {
+        med9::Done write_can(std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {
+            return med9::ok();
+        }
+        med9::Result<std::optional<med9::link_private::CanFrame>> read_can(std::uint32_t) override {
+            return std::optional<med9::link_private::CanFrame>{std::nullopt};
+        }
+        med9::Result<std::optional<med9::link_private::RawCanFrame>> read_raw(std::uint32_t) override {
+            return std::optional<med9::link_private::RawCanFrame>{std::nullopt};
+        }
+        med9::Result<std::optional<std::uint32_t>> read_vbatt() override {
+            return std::optional<std::uint32_t>{12400U};
+        }
+        med9::Result<std::uint32_t> start_periodic(
+            std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {
+            return 1U;
+        }
+        void stop_periodic(std::uint32_t) noexcept override {}
+        void close() noexcept override {}
+    };
+
+    std::atomic<bool> fail_open{true};
+    std::atomic<int> poll_count{0};
+
+    med9::Engine engine(
+        make_test_config(),
+        [&]() -> std::unique_ptr<med9::Transport> {
+            med9::link_private::LinkHost host;
+            host.probe = [&]() {
+                poll_count.fetch_add(1, std::memory_order_relaxed);
+                med9::link_private::HostProbe p;
+                p.health = med9::LinkHealth::Searching;
+                p.choices = {
+                    med9::CableChoice{"cable-a", "OpenPort 2.0 (openport.sys)", true, med9::LinkHealth::Searching, {}},
+                };
+                return p;
+            };
+            host.open = [&](std::string_view) {
+                med9::link_private::HostOpenResult res;
+                if (fail_open.load(std::memory_order_acquire)) {
+                    res.health = med9::LinkHealth::OpenFailed;
+                    res.error = med9::Error::device_open("OpenPort 2.0 open: Timed out waiting for OpenPort 2.0 reply");
+                    return res;
+                }
+                res.health = med9::LinkHealth::Connected;
+                res.label = "OpenPort 2.0 (openport.sys)";
+                res.port = std::make_unique<MockPort>();
+                return res;
+            };
+            return med9::link_private::OpenPortTestAccess::create_with_host(
+                med9::Link::kDefaultEcuDest, std::move(host));
+        },
+        []() -> std::unique_ptr<med9::Clock> {
+            return std::make_unique<med9::test::VirtualClock>();
+        });
+
+    REQUIRE(wait_until(engine, [&](const med9::Snapshot& s) {
+        return s.link.state == med9::CableState::OpenFailed && poll_count.load() >= 4;
+    }));
+
+    const auto fail_snap = engine.snapshot();
+    CHECK(fail_snap.link.guidance.find("Timed out") != std::string::npos);
+    int open_fail_logs = 0;
+    for (const auto& entry : fail_snap.log) {
+        if (entry.level == med9::LogLevel::Error &&
+            entry.text.find("OpenPort 2.0 open failed") != std::string::npos) {
+            ++open_fail_logs;
+        }
+    }
+    CHECK(open_fail_logs == 1);
+
+    // Recovering to Connected clears deduplication state cleanly.
+    fail_open.store(false, std::memory_order_release);
+    REQUIRE(wait_until(engine, [](const med9::Snapshot& s) {
+        return s.link.state == med9::CableState::Connected && s.voltage.millivolts == 12400U;
+    }));
+}

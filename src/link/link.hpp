@@ -21,6 +21,7 @@ enum class LinkHealth {
     DriverBlocked,
     PermissionDenied,
     Busy,
+    OpenFailed,
 };
 
 struct CableChoice {

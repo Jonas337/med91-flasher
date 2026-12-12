@@ -198,6 +198,39 @@ void Engine::Impl::poll_idle_link() {
             if (snap_link.state != CableState::Connected) {
                 state.fast_timing_active = false;
             }
+            if (snap_link.state == CableState::Connected || snap_link.state == CableState::Searching) {
+                last_logged_link_issue.clear();
+            } else {
+                const std::string& detail =
+                    !snap_link.guidance.empty() ? snap_link.guidance : snap_v.detail;
+                std::string issue_msg;
+                LogLevel level = LogLevel::Error;
+                switch (snap_link.state) {
+                    case CableState::DriverBlocked:
+                        issue_msg = "OpenPort 2.0 driver blocked";
+                        break;
+                    case CableState::PermissionDenied:
+                        issue_msg = "OpenPort 2.0 permission denied";
+                        break;
+                    case CableState::Busy:
+                        issue_msg = "OpenPort 2.0 in use";
+                        level = LogLevel::Warning;
+                        break;
+                    case CableState::OpenFailed:
+                        issue_msg = "OpenPort 2.0 open failed";
+                        break;
+                    case CableState::Searching:
+                    case CableState::Connected:
+                        break;
+                }
+                if (!detail.empty()) {
+                    issue_msg += ": " + detail;
+                }
+                if (!issue_msg.empty() && issue_msg != last_logged_link_issue) {
+                    last_logged_link_issue = issue_msg;
+                    append_log_locked(level, issue_msg);
+                }
+            }
             state.gates = engine_private::compute_gates(
                 state.activity, state.voltage, abort_pending.load(std::memory_order_acquire));
         }
@@ -231,6 +264,7 @@ void Engine::Impl::handle_select_cable(const CmdSelectCable& cmd) {
     }
 
     selected_cable_id = std::move(next_cable_id);
+    last_logged_link_issue.clear();
     if (link_ptr != nullptr) {
         link_ptr->select_cable(selected_cable_id);
         if (diag_session && !selected_cable_id.empty() && prev_active_id != selected_cable_id) {

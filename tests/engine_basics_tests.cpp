@@ -212,7 +212,7 @@ TEST_CASE("build_watched_measuring_rows preserves resolved default name on misse
     CHECK(missed_rows.at(0U).unit == first_rows.at(0U).unit);
 }
 
-TEST_CASE("to_link_snapshot propagates preferred_id") {
+TEST_CASE("to_link_snapshot propagates preferred_id and OpenFailed state") {
     med9::LinkStatus status;
     status.health = med9::LinkHealth::Searching;
     status.auto_selected = false;
@@ -222,4 +222,10 @@ TEST_CASE("to_link_snapshot propagates preferred_id") {
     CHECK(snap.state == med9::CableState::Searching);
     CHECK(!snap.auto_selected);
     CHECK(snap.preferred_id == "cable-b");
+
+    status.health = med9::LinkHealth::OpenFailed;
+    status.guidance = "OpenPort 2.0 open: Win32 error 31";
+    const med9::LinkSnapshot fail_snap = med9::engine_private::to_link_snapshot(status);
+    CHECK(fail_snap.state == med9::CableState::OpenFailed);
+    CHECK(fail_snap.guidance == "OpenPort 2.0 open: Win32 error 31");
 }
