@@ -1,6 +1,7 @@
 #include "engine.hpp"
 
 #include "capture.hpp"
+#include "driver_repair.hpp"
 #include "private/engine_impl.hpp"
 #include "private/engine_mapping.hpp"
 
@@ -592,6 +593,46 @@ Snapshot Engine::snapshot() const {
     snap.gates = engine_private::compute_gates(snap.activity, snap.voltage, snap.abort_pending);
     snap.log.assign(impl_->log_ring.begin(), impl_->log_ring.end());
     return snap;
+}
+
+namespace {
+
+[[nodiscard]] DriverRepairLaunch map_driver_repair_status(
+    driver_repair::LaunchStatus status) noexcept {
+    switch (status) {
+        case driver_repair::LaunchStatus::Started:
+            return DriverRepairLaunch::Started;
+        case driver_repair::LaunchStatus::AlreadyRunning:
+            return DriverRepairLaunch::AlreadyRunning;
+        case driver_repair::LaunchStatus::MissingInstaller:
+            return DriverRepairLaunch::MissingInstaller;
+        case driver_repair::LaunchStatus::UserCancelled:
+            return DriverRepairLaunch::UserCancelled;
+        case driver_repair::LaunchStatus::Failed:
+            return DriverRepairLaunch::Failed;
+        case driver_repair::LaunchStatus::UnsupportedPlatform:
+            return DriverRepairLaunch::UnsupportedPlatform;
+    }
+    return DriverRepairLaunch::Failed;
+}
+
+} // namespace
+
+std::string resolve_driver_installer_path(const std::string& app_dir) {
+    return driver_repair::resolve_installer_path(app_dir);
+}
+
+DriverRepairResult launch_driver_installer(const std::string& app_dir) {
+    driver_repair::LaunchResult raw = driver_repair::launch_installer(app_dir);
+    DriverRepairResult out;
+    out.status = map_driver_repair_status(raw.status);
+    out.installer_path = std::move(raw.installer_path);
+    out.detail = std::move(raw.detail);
+    return out;
+}
+
+bool is_driver_installer_running() noexcept {
+    return driver_repair::is_installer_running();
 }
 
 } // namespace med9

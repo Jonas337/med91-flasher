@@ -67,6 +67,22 @@ int main() {
         return 1;
     }
 
+    const std::string installer_path = med9::resolve_driver_installer_path("app");
+    if (installer_path.find("openport-winusb-setup.exe") == std::string::npos) {
+        std::fprintf(stderr, "Expected resolved driver installer path under C++17\n");
+        return 1;
+    }
+    if (med9::is_driver_installer_running()) {
+        std::fprintf(stderr, "Expected driver installer not running initially\n");
+        return 1;
+    }
+    const med9::DriverRepairResult missing_driver = med9::launch_driver_installer("");
+    if (missing_driver.status != med9::DriverRepairLaunch::MissingInstaller &&
+        missing_driver.status != med9::DriverRepairLaunch::UnsupportedPlatform) {
+        std::fprintf(stderr, "Expected MissingInstaller or UnsupportedPlatform for empty app_dir\n");
+        return 1;
+    }
+
     engine.abort();
     return 0;
 }

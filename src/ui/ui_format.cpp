@@ -98,8 +98,9 @@ StyledText format_cable_guidance(const LinkSnapshot& link) {
             !link.guidance.empty()
                 ? link.guidance
                 : std::string{
-                      "Windows blocked openport.sys (Code 39). Uninstall the legacy Tactrix driver "
-                      "to use inbox USB serial, or install openport-winusb."},
+                      "OpenPort 2.0 driver problem detected. Install openport-winusb "
+                      "(Microsoft-signed WinUSB driver, works with Windows 11 Memory Integrity "
+                      "enabled)."},
             Tone::Error,
         };
     case CableState::PermissionDenied:
@@ -131,6 +132,18 @@ StyledText format_cable_guidance(const LinkSnapshot& link) {
 
 bool should_show_cable_picker(const LinkSnapshot& link) noexcept {
     return link.choices.size() > 1U || !link.auto_selected;
+}
+
+bool should_show_fix_driver_button(const LinkSnapshot& link, bool is_windows) noexcept {
+    return is_windows && link.state == CableState::DriverBlocked;
+}
+
+bool should_show_fix_driver_button(const LinkSnapshot& link) noexcept {
+#ifdef _WIN32
+    return should_show_fix_driver_button(link, true);
+#else
+    return should_show_fix_driver_button(link, false);
+#endif
 }
 
 StyledText format_voltage(const VoltageSnapshot& voltage) {

@@ -203,9 +203,23 @@ def main() -> int:
 
     check_release_data(args.exe)
 
+    driver_dir = args.exe.parent / "drivers"
+    driver_exe = driver_dir / "openport-winusb-setup.exe"
+    driver_note = "no optional driver bundle"
+    if driver_exe.is_file():
+        driver_license = driver_dir / "LICENSE"
+        if driver_license.is_file():
+            driver_note = "drivers/openport-winusb-setup.exe + LICENSE staged"
+        else:
+            print(
+                f"WARNING: {driver_exe} staged without {driver_license}",
+                file=sys.stderr,
+            )
+            driver_note = "drivers/openport-winusb-setup.exe staged (LICENSE missing)"
+
     print(
         f"OK: {args.exe.name} ({len(raw):,} bytes): PE32+ x64, static Qt/CRT "
-        f"({len(imports)} OS DLL imports), no local paths, 4 data/*.json staged"
+        f"({len(imports)} OS DLL imports), no local paths, 4 data/*.json staged, {driver_note}"
     )
     return 0
 

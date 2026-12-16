@@ -225,6 +225,31 @@ struct Snapshot {
     std::vector<LogEntry> log;
 };
 
+enum class DriverRepairLaunch {
+    Started,
+    AlreadyRunning,
+    MissingInstaller,
+    UserCancelled,
+    Failed,
+    UnsupportedPlatform,
+};
+
+struct DriverRepairResult {
+    DriverRepairLaunch status = DriverRepairLaunch::Failed;
+    std::string installer_path;
+    std::string detail;
+};
+
+// Resolves <app_dir>/drivers/openport-winusb-setup.exe as a normalized UTF-8 path.
+[[nodiscard]] std::string resolve_driver_installer_path(const std::string& app_dir);
+
+// Checks that <app_dir>/drivers/openport-winusb-setup.exe exists, guards against
+// duplicate launches, and launches it elevated on Windows (UAC "runas").
+[[nodiscard]] DriverRepairResult launch_driver_installer(const std::string& app_dir);
+
+// Returns true while a previously launched driver installer process is still running.
+[[nodiscard]] bool is_driver_installer_running() noexcept;
+
 class Engine {
 public:
     explicit Engine(EngineConfig cfg);

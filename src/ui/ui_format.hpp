@@ -28,6 +28,12 @@ struct StyledText {
 
 [[nodiscard]] bool should_show_cable_picker(const LinkSnapshot& link) noexcept;
 
+[[nodiscard]] bool should_show_fix_driver_button(
+    const LinkSnapshot& link,
+    bool is_windows) noexcept;
+
+[[nodiscard]] bool should_show_fix_driver_button(const LinkSnapshot& link) noexcept;
+
 [[nodiscard]] StyledText format_voltage(const VoltageSnapshot& voltage);
 
 [[nodiscard]] StyledText format_write_hint(const VoltageSnapshot& voltage);

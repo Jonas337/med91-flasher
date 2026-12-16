@@ -186,7 +186,11 @@ switch ($Preset) {
         $QtPrefix = Find-QtPrefix
         $Python = Find-Python
         $BuildDir = Join-Path $RepoRoot "build\release"
-        Invoke-Checked cmake @(
+        $ReleaseExtraArgs = @()
+        if ($env:MED9_DRIVER_STAGE_DIR) {
+            $ReleaseExtraArgs += "-DMED9_DRIVER_STAGE_DIR=$($env:MED9_DRIVER_STAGE_DIR)"
+        }
+        Invoke-Checked cmake (@(
             "-S", $RepoRoot,
             "-B", $BuildDir,
             "-G", "Ninja",
@@ -196,7 +200,7 @@ switch ($Preset) {
             "-DMED9_BUILD_UI=ON",
             "-DMED9_ENABLE_ASAN=OFF",
             "-DMED9_BUILD_TESTS=OFF"
-        )
+        ) + $ReleaseExtraArgs)
         Invoke-Checked cmake @("--build", $BuildDir)
         $ExePath = Join-Path $BuildDir "med91-flasher.exe"
         $checkArgs = @() + $Python.Args + @(
@@ -205,6 +209,12 @@ switch ($Preset) {
             $ExePath
         )
         Invoke-Checked $Python.Exe $checkArgs
+        $StagedDriver = Join-Path $BuildDir "drivers\openport-winusb-setup.exe"
+        if (Test-Path $StagedDriver) {
+            Write-Host "Staged offline driver installer: $StagedDriver"
+        } else {
+            Write-Host "Note: optional drivers\openport-winusb-setup.exe not staged (place it and LICENSE in drivers\ for release packages)."
+        }
         Write-Host "=== Release build & verification PASSED ==="
     }
 }

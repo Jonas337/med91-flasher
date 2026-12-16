@@ -18,6 +18,8 @@ endif()
 option(MED9_BUILD_UI "Build the Qt 6 med91-flasher executable" OFF)
 option(MED9_ENABLE_ASAN "Build with AddressSanitizer" OFF)
 option(MED9_BUILD_TESTS "Build test targets" ON)
+set(MED9_DRIVER_STAGE_DIR "${CMAKE_SOURCE_DIR}/drivers"
+    CACHE PATH "Optional directory containing openport-winusb-setup.exe and LICENSE for Windows releases")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -105,6 +107,7 @@ add_library(med9read STATIC
     src/link/link.cpp
     src/link/tp20_setup.cpp
     src/link/tp20_data.cpp
+    src/link/private/driver_repair.cpp
     src/link/private/openport_can_port.cpp
     src/link/private/os_env.cpp
     src/diag/catalog.cpp
@@ -126,6 +129,9 @@ else()
     target_include_directories(med9read SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/nlohmann")
 endif()
 target_link_libraries(med9read PRIVATE med9_strict_options openport2::openport2)
+if(WIN32)
+    target_link_libraries(med9read PRIVATE shell32)
+endif()
 
 # --- 2. med9faults (DTC read/freeze-frame + private 14 FF 00 clear helper) ---
 add_library(med9faults STATIC
@@ -250,6 +256,15 @@ if(MED9_BUILD_UI)
                 "$<TARGET_FILE_DIR:med9ui>/data"
             COMMENT "Staging data/*.json beside med91-flasher"
         )
+        if(WIN32)
+            add_custom_command(TARGET med9ui POST_BUILD
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DSRC_DIR=${MED9_DRIVER_STAGE_DIR}"
+                    "-DDST_DIR=$<TARGET_FILE_DIR:med9ui>/drivers"
+                    -P "${CMAKE_SOURCE_DIR}/tools/stage_drivers.cmake"
+                COMMENT "Staging optional drivers/openport-winusb-setup.exe beside med91-flasher"
+            )
+        endif()
         if(WIN32 AND MED9_PY_LAUNCHER)
             add_custom_command(TARGET med9ui POST_BUILD
                 COMMAND "${MED9_PY_LAUNCHER}" "${CMAKE_SOURCE_DIR}/tools/check_binary.py"
@@ -306,6 +321,7 @@ if(MED9_BUILD_TESTS)
         tests/csv_tests.cpp
         tests/faults_tests.cpp
         tests/engine_e2e_tests.cpp
+        tests/driver_repair_tests.cpp
         src/ui/ui_format.cpp
         tests/ui_format_tests.cpp
     )

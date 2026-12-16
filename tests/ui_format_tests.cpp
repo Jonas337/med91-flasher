@@ -57,16 +57,28 @@ TEST_CASE("ui_format: cable badge, guidance, and progressive picker visibility")
     link.auto_selected = false;
     CHECK(med9::ui::should_show_cable_picker(link));
 
-    // Windows 11 Code 39 DriverBlocked surfaces error badge + guidance.
+    // Windows broken/blocked driver surfaces error badge + openport-winusb guidance.
     med9::LinkSnapshot blocked;
     blocked.state = med9::CableState::DriverBlocked;
-    blocked.guidance = "Uninstall legacy openport.sys or install openport-winusb.";
+    blocked.guidance = "Install openport-winusb (Microsoft-signed WinUSB driver).";
     auto blk_badge = med9::ui::format_cable_badge(blocked);
     auto blk_guide = med9::ui::format_cable_guidance(blocked);
     CHECK(blk_badge.tone == med9::ui::Tone::Error);
     CHECK(contains_ci(blk_badge.text, "blocked"));
     CHECK(blk_guide.tone == med9::ui::Tone::Error);
     CHECK(contains_ci(blk_guide.text, "openport-winusb"));
+
+    // Fallback DriverBlocked guidance aligns with openport-winusb and never advises deleting openport.sys.
+    blocked.guidance.clear();
+    auto blk_fallback = med9::ui::format_cable_guidance(blocked);
+    CHECK(blk_fallback.tone == med9::ui::Tone::Error);
+    CHECK(contains_ci(blk_fallback.text, "openport-winusb"));
+    CHECK(contains_ci(blk_fallback.text, "WinUSB"));
+    CHECK(contains_ci(blk_fallback.text, "Memory Integrity"));
+    CHECK_FALSE(contains_ci(blk_fallback.text, "openport.sys"));
+    CHECK_FALSE(contains_ci(blk_fallback.text, "Device Manager"));
+    CHECK_FALSE(contains_ci(blk_fallback.text, "uninstall"));
+    CHECK_FALSE(contains_ci(blk_fallback.text, "inbox USB serial"));
 
     // Linux dialout PermissionDenied surfaces error badge + guidance.
     med9::LinkSnapshot perm;
@@ -324,4 +336,29 @@ TEST_CASE("ui_format: extreme voltage, elapsed time, and log timestamp edge case
     const std::string huge_line = med9::ui::format_log_entry(huge_ts);
     CHECK(huge_line.find("[ERR ] link lost") != std::string::npos);
     CHECK(huge_line.front() == '[');
+}
+
+TEST_CASE("ui_format: Fix OpenPort Driver button is visible only for DriverBlocked on Windows") {
+    const med9::CableState all_states[] = {
+        med9::CableState::Searching,
+        med9::CableState::Connected,
+        med9::CableState::DriverBlocked,
+        med9::CableState::PermissionDenied,
+        med9::CableState::Busy,
+        med9::CableState::OpenFailed,
+    };
+
+    for (const med9::CableState st : all_states) {
+        med9::LinkSnapshot link;
+        link.state = st;
+        const bool expected_win = (st == med9::CableState::DriverBlocked);
+        CHECK(med9::ui::should_show_fix_driver_button(link, true) == expected_win);
+        CHECK_FALSE(med9::ui::should_show_fix_driver_button(link, false));
+
+#ifdef _WIN32
+        CHECK(med9::ui::should_show_fix_driver_button(link) == expected_win);
+#else
+        CHECK_FALSE(med9::ui::should_show_fix_driver_button(link));
+#endif
+    }
 }

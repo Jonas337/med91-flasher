@@ -15,13 +15,13 @@ Built in C++20 with **Qt 6.8** and a native OpenPort 2.0 driver (`third_party/op
 
 ## Download
 
-Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows and Linux, keep the `data/` folder next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
+Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows, keep the `data/` folder (and optional `drivers/` folder if included) next to `med91-flasher.exe`; on Linux, keep `data/` next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
 
 ## Hardware & drivers
 
 No J2534 DLL (`op20pt32.dll`) is required.
 
-- **Windows 10/11 (x64):** Works with the existing `openport.sys` driver, `WinUSB` (`openport-winusb`), or Windows' inbox USB serial driver (`usbser.sys`). If Windows 11 blocks `openport.sys` with Code 39 (Memory Integrity), uninstall the legacy driver to use inbox USB serial or install `openport-winusb`.
+- **Windows 10/11 (x64):** Works with the existing `openport.sys` driver, `WinUSB` (`openport-winusb`), or Windows' inbox USB serial driver (`usbser.sys`). If Windows reports a blocked, missing, or broken OpenPort driver (Codes 1, 10, 19, 28, 39, 48, or 52), click **Fix OpenPort Driver** in the app header to run the bundled offline `openport-winusb` installer (Microsoft-signed WinUSB driver, compatible with Windows 11 Memory Integrity).
 - **macOS (Apple Silicon & Intel):** Plug and play over `/dev/cu.usbmodem*`; no driver install needed.
 - **Linux (x64 & arm64):** Uses `/dev/ttyACM*`. Add your user to the `dialout` group (or add a udev rule for USB `0403:cc4d`) if permission is denied.
 
@@ -52,6 +52,8 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 release
 ```
 
 Release output is written to `build\release\med91-flasher.exe` alongside `build\release\data\`.
+
+To bundle the optional offline Windows driver installer in a release, place `openport-winusb-setup.exe` and its MIT `LICENSE` in `drivers\` (or point `MED9_DRIVER_STAGE_DIR` at a folder containing them) before running `tools\build.ps1 release`. They are copied to `build\release\drivers\` automatically when present; local dev builds succeed without them.
 
 ### macOS & Linux
 

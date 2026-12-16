@@ -2,6 +2,7 @@
 #include "ui_theme.hpp"
 
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -81,7 +82,10 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
       cable_combo_(&header_top_row_),
       voltage_title_(QStringLiteral("OBD Voltage:"), &header_top_row_),
       voltage_value_(QStringLiteral("\u2014"), &header_top_row_),
-      cable_guidance_label_(QStringLiteral("Connect an OpenPort 2.0 cable over USB."), &header_card_),
+      header_guidance_row_(&header_card_),
+      header_guidance_layout_(&header_guidance_row_),
+      cable_guidance_label_(QStringLiteral("Connect an OpenPort 2.0 cable over USB."), &header_guidance_row_),
+      fix_driver_btn_(QStringLiteral("Fix OpenPort Driver"), &header_guidance_row_),
       ecu_group_(QStringLiteral("ECU Data"), &central_widget_),
       ecu_grid_(&ecu_group_),
       bosch_hw_lbl_(QStringLiteral("Bosch HW:"), &ecu_group_),
@@ -149,9 +153,16 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
     header_top_layout_.addSpacing(16);
     header_top_layout_.addWidget(&voltage_title_);
     header_top_layout_.addWidget(&voltage_value_);
+    header_guidance_layout_.setContentsMargins(0, 0, 0, 0);
+    header_guidance_layout_.setSpacing(10);
     cable_guidance_label_.setWordWrap(true);
+    fix_driver_btn_.setVisible(false);
+    fix_driver_btn_.setStyleSheet(
+        QStringLiteral("QPushButton { font-weight: 600; padding: 4px 12px; }"));
+    header_guidance_layout_.addWidget(&cable_guidance_label_, 1);
+    header_guidance_layout_.addWidget(&fix_driver_btn_, 0, Qt::AlignVCenter);
     header_layout_.addWidget(&header_top_row_);
-    header_layout_.addWidget(&cable_guidance_label_);
+    header_layout_.addWidget(&header_guidance_row_);
 
     // ECU Data card
     ecu_grid_.setContentsMargins(10, 10, 10, 10);
@@ -243,6 +254,7 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
         QOverload<int>::of(&QComboBox::currentIndexChanged),
         this,
         [this](int idx) { on_cable_changed(idx); });
+    QObject::connect(&fix_driver_btn_, &QPushButton::clicked, this, [this] { on_fix_driver(); });
     QObject::connect(&identify_btn_, &QPushButton::clicked, this, [this] { on_identify(); });
     QObject::connect(&write_btn_, &QPushButton::clicked, this, [this] { on_write(); });
     QObject::connect(&abort_btn_, &QPushButton::clicked, this, [this] { on_abort(); });
@@ -341,7 +353,9 @@ void MainWindow::apply_snapshot(const Snapshot& snap) {
     // Mirror derived UiGates directly onto controls, keeping idle actions locked while a
     // modal write dialog or posted identify request is in flight.
     const bool ui_blocked = write_dialog_open_ || identify_posted_pending_;
+    const bool driver_installer_running = is_driver_installer_running();
     cable_combo_.setEnabled(snap.gates.can_change_cable && !ui_blocked);
+    fix_driver_btn_.setEnabled(!ui_blocked && !driver_installer_running);
     identify_btn_.setEnabled(snap.gates.can_identify && !ui_blocked);
     write_btn_.setEnabled(snap.gates.can_write && !ui_blocked);
     abort_btn_.setEnabled(snap.gates.can_abort);
@@ -391,10 +405,18 @@ void MainWindow::sync_cable_controls(const Snapshot& snap) {
 
     const StyledText guidance = format_cable_guidance(link);
     const bool has_guidance = !guidance.text.empty();
+    const bool show_fix_driver = should_show_fix_driver_button(link);
+    const bool installer_running = show_fix_driver && is_driver_installer_running();
+
     cable_guidance_label_.setVisible(has_guidance);
     if (has_guidance) {
         apply_styled_label(cable_guidance_label_, guidance);
     }
+    fix_driver_btn_.setVisible(show_fix_driver);
+    fix_driver_btn_.setText(
+        installer_running ? QStringLiteral("Installing Driver...")
+                          : QStringLiteral("Fix OpenPort Driver"));
+    header_guidance_row_.setVisible(has_guidance || show_fix_driver);
 
     const std::string missing_id =
         (!desired_id.empty() && !has_cable_choice(link.choices, desired_id)) ? desired_id
@@ -535,6 +557,63 @@ void MainWindow::on_cable_changed(int index) {
     pending_cable_select_ = cable_id;
     last_synced_cable_id_ = cable_id;
     engine_.post(CmdSelectCable{cable_id});
+}
+
+void MainWindow::on_fix_driver() {
+    if (write_dialog_open_ || identify_posted_pending_ || is_driver_installer_running()) {
+        return;
+    }
+    const Snapshot live_snap = engine_.snapshot();
+    if (!should_show_fix_driver_button(live_snap.link)) {
+        return;
+    }
+
+    fix_driver_btn_.setEnabled(false);
+    const std::string app_dir = QCoreApplication::applicationDirPath().toStdString();
+    const DriverRepairResult res = launch_driver_installer(app_dir);
+
+    switch (res.status) {
+    case DriverRepairLaunch::Started:
+    case DriverRepairLaunch::AlreadyRunning:
+        fix_driver_btn_.setText(QStringLiteral("Installing Driver..."));
+        break;
+    case DriverRepairLaunch::UserCancelled: {
+        QMessageBox info_box(this);
+        info_box.setIcon(QMessageBox::Information);
+        info_box.setWindowTitle(QStringLiteral("Driver Installation Cancelled"));
+        info_box.setText(QStringLiteral("Administrator permission was not granted."));
+        info_box.setInformativeText(
+            QStringLiteral("The OpenPort driver was not changed. Click \"Fix OpenPort Driver\" "
+                           "again when ready to install openport-winusb."));
+        info_box.setStandardButtons(QMessageBox::Ok);
+        static_cast<void>(info_box.exec());
+        break;
+    }
+    case DriverRepairLaunch::MissingInstaller: {
+        QMessageBox warn_box(this);
+        warn_box.setIcon(QMessageBox::Warning);
+        warn_box.setWindowTitle(QStringLiteral("Driver Installer Not Found"));
+        warn_box.setText(
+            QStringLiteral("The offline OpenPort driver installer is not bundled in this build."));
+        warn_box.setInformativeText(to_qstring(res.detail));
+        warn_box.setStandardButtons(QMessageBox::Ok);
+        static_cast<void>(warn_box.exec());
+        break;
+    }
+    case DriverRepairLaunch::Failed:
+    case DriverRepairLaunch::UnsupportedPlatform: {
+        QMessageBox err_box(this);
+        err_box.setIcon(QMessageBox::Critical);
+        err_box.setWindowTitle(QStringLiteral("Failed to Launch Driver Installer"));
+        err_box.setText(QStringLiteral("Could not start the OpenPort WinUSB driver installer."));
+        err_box.setInformativeText(to_qstring(res.detail));
+        err_box.setStandardButtons(QMessageBox::Ok);
+        static_cast<void>(err_box.exec());
+        break;
+    }
+    }
+
+    on_poll_tick();
 }
 
 void MainWindow::on_identify() {

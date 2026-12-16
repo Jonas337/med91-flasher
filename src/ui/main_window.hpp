@@ -47,6 +47,7 @@ private:
     void update_log_toggle_button();
 
     void on_cable_changed(int index);
+    void on_fix_driver();
     void on_identify();
     void on_write();
     void on_abort();
@@ -91,7 +92,10 @@ private:
     QComboBox cable_combo_;
     QLabel voltage_title_;
     QLabel voltage_value_;
+    QWidget header_guidance_row_;
+    QHBoxLayout header_guidance_layout_;
     QLabel cable_guidance_label_;
+    QPushButton fix_driver_btn_;
 
     // ECU Data card (container -> grid layout -> leaf labels).
     QGroupBox ecu_group_;
