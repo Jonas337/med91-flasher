@@ -109,6 +109,7 @@ add_library(med9read STATIC
     src/link/tp20_data.cpp
     src/link/private/driver_repair.cpp
     src/link/private/openport_can_port.cpp
+    src/link/private/wican_can_port.cpp
     src/link/private/os_env.cpp
     src/diag/catalog.cpp
     src/diag/csv.cpp
@@ -130,7 +131,7 @@ else()
 endif()
 target_link_libraries(med9read PRIVATE med9_strict_options openport2::openport2)
 if(WIN32)
-    target_link_libraries(med9read PRIVATE shell32)
+    target_link_libraries(med9read PRIVATE shell32 ws2_32)
 endif()
 
 # --- 2. med9faults (DTC read/freeze-frame + private 14 FF 00 clear helper) ---
@@ -322,6 +323,7 @@ if(MED9_BUILD_TESTS)
         tests/faults_tests.cpp
         tests/engine_e2e_tests.cpp
         tests/driver_repair_tests.cpp
+        tests/wican_tests.cpp
         src/ui/ui_format.cpp
         tests/ui_format_tests.cpp
     )

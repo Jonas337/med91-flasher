@@ -3,6 +3,7 @@
 #include "private/can_port.hpp"
 #include "private/openport_test_hooks.hpp"
 #include "private/tp20_channel.hpp"
+#include "private/wican_can_port.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -30,7 +31,7 @@ struct Link::Impl {
     lp::Tp20Channel tp20;
 
     explicit Impl(std::uint8_t dest)
-        : host(lp::make_openport_host()),
+        : host(lp::make_link_host()),
           tp20(dest, &default_clock) {}
 
     [[nodiscard]] bool has_open_callback() const noexcept {
