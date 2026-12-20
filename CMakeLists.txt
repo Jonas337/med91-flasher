@@ -18,6 +18,7 @@ endif()
 option(MED9_BUILD_UI "Build the Qt 6 med91-flasher executable" OFF)
 option(MED9_ENABLE_ASAN "Build with AddressSanitizer" OFF)
 option(MED9_BUILD_TESTS "Build test targets" ON)
+option(MED9_BUILD_OPENPORT "Build the native OpenPort 2.0 backend (needs third_party/openport2)" ON)
 set(MED9_DRIVER_STAGE_DIR "${CMAKE_SOURCE_DIR}/drivers"
     CACHE PATH "Optional directory containing openport-winusb-setup.exe and LICENSE for Windows releases")
 
@@ -93,10 +94,25 @@ foreach(_data_file IN LISTS MED9_DATA_FILES)
 endforeach()
 
 # Shared OpenPort 2.0 native driver library (Git submodule).
-set(OPENPORT2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(OPENPORT2_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(OPENPORT2_ENABLE_ASAN ${MED9_ENABLE_ASAN} CACHE BOOL "" FORCE)
-add_subdirectory(third_party/openport2)
+# Optional: without the submodule (or with -DMED9_BUILD_OPENPORT=OFF) the build
+# falls back to openport_stub.cpp and only the WiCAN Pro TCP transport exists.
+if(MED9_BUILD_OPENPORT AND NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/openport2/CMakeLists.txt")
+    message(STATUS "third_party/openport2 submodule not present - building without the OpenPort 2.0 backend (WiCAN only)")
+    set(MED9_BUILD_OPENPORT OFF)
+endif()
+if(MED9_BUILD_OPENPORT)
+    set(OPENPORT2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(OPENPORT2_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+    set(OPENPORT2_ENABLE_ASAN ${MED9_ENABLE_ASAN} CACHE BOOL "" FORCE)
+    add_subdirectory(third_party/openport2)
+    set(MED9_LINK_BACKEND_SRC src/link/private/openport_can_port.cpp)
+else()
+    set(MED9_LINK_BACKEND_SRC src/link/private/openport_stub.cpp)
+endif()
+if(MED9_BUILD_TESTS AND NOT MED9_BUILD_OPENPORT)
+    message(STATUS "MED9_BUILD_OPENPORT=OFF: test targets need the openport2 backend - MED9_BUILD_TESTS forced OFF")
+    set(MED9_BUILD_TESTS OFF)
+endif()
 
 # --- 1. med9read (read-only: core, link, diag; nlohmann private to diag; openport2 private to link) ---
 add_library(med9read STATIC
@@ -108,7 +124,7 @@ add_library(med9read STATIC
     src/link/tp20_setup.cpp
     src/link/tp20_data.cpp
     src/link/private/driver_repair.cpp
-    src/link/private/openport_can_port.cpp
+    ${MED9_LINK_BACKEND_SRC}
     src/link/private/wican_can_port.cpp
     src/link/private/os_env.cpp
     src/diag/catalog.cpp
@@ -129,7 +145,11 @@ if(MSVC)
 else()
     target_include_directories(med9read SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/nlohmann")
 endif()
-target_link_libraries(med9read PRIVATE med9_strict_options openport2::openport2)
+if(MED9_BUILD_OPENPORT)
+    target_link_libraries(med9read PRIVATE med9_strict_options openport2::openport2)
+else()
+    target_link_libraries(med9read PRIVATE med9_strict_options)
+endif()
 if(WIN32)
     target_link_libraries(med9read PRIVATE shell32 ws2_32)
 endif()

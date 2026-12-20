@@ -84,6 +84,23 @@ protocol-faithful fake WiCAN server on loopback (probe → open handshake →
 WRITE_MSGS → RX_MSG → READ_VBATT → periodic → CLOSE), including through
 `make_link_host()`.
 
+## Building WiCAN-only (without the openport2 submodule)
+
+The native OpenPort 2.0 backend needs the `third_party/openport2` submodule. If
+it is not available, the build still works:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 release   # or:
+cmake -S . -B build\wican -G Ninja -DMED9_BUILD_UI=ON -DMED9_BUILD_OPENPORT=OFF ...
+```
+
+`MED9_BUILD_OPENPORT` (default ON) is switched off automatically when
+`third_party/openport2/CMakeLists.txt` is missing. The build then compiles
+`src/link/private/openport_stub.cpp` instead of `openport_can_port.cpp`: the
+OpenPort host reports no cable ("OpenPort 2.0 support is not built in"), and
+the **WiCAN Pro TCP transport is the only adapter**. Test targets are disabled
+in that mode (they exercise the openport2 backend).
+
 ## Limits and notes
 
 * **Not yet tested against a real WiCAN / car** at the time of writing: the
