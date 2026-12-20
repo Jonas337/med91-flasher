@@ -114,6 +114,12 @@ if(MED9_BUILD_TESTS AND NOT MED9_BUILD_OPENPORT)
     set(MED9_BUILD_TESTS OFF)
 endif()
 
+# WiCAN-only build: the GUI names the WiCAN Pro instead of the OpenPort 2.0
+# (see src/core/adapter_name.hpp).
+if(NOT MED9_BUILD_OPENPORT)
+    add_compile_definitions(MED9_WICAN_ONLY=1)
+endif()
+
 # --- 1. med9read (read-only: core, link, diag; nlohmann private to diag; openport2 private to link) ---
 add_library(med9read STATIC
     src/core/result.cpp

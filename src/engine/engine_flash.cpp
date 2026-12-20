@@ -1,3 +1,4 @@
+#include "adapter_name.hpp"
 #include "private/engine_impl.hpp"
 #include "private/engine_mapping.hpp"
 
@@ -91,7 +92,8 @@ void Engine::Impl::handle_identify() {
     }
     if (transport->device_lost()) {
         diag_session->notify_channel_generation(0U);
-        set_idle_error("OpenPort 2.0 adapter disconnected while reading ECU identity.");
+        set_idle_error(std::string{adapter_display_name()} +
+                       " adapter disconnected while reading ECU identity.");
         return;
     }
     publish_identity_from_flasher(flasher);
@@ -147,7 +149,8 @@ void Engine::Impl::handle_connect_security() {
     }
     if (transport->device_lost()) {
         diag_session->notify_channel_generation(0U);
-        set_idle_error("OpenPort 2.0 adapter disconnected while reading ECU identity.");
+        set_idle_error(std::string{adapter_display_name()} +
+                       " adapter disconnected while reading ECU identity.");
         return;
     }
     publish_identity_from_flasher(flasher);

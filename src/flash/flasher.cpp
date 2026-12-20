@@ -1,5 +1,6 @@
 #include "flasher.hpp"
 
+#include "adapter_name.hpp"
 #include "checksum.hpp"
 #include "private/coderobert.hpp"
 #include "private/wire.hpp"
@@ -350,7 +351,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
     if (resp.empty() && tx_.device_lost()) {
         record_frame(what, msg, resp, t0);
         return DetailedExchange{
-            Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+            Error::device_open(std::string{what} + ": " + adapter_display_name() + " cable disconnected"),
             false,
             false,
             std::nullopt,
@@ -383,7 +384,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
             if (resp.empty() && tx_.device_lost()) {
                 record_frame(what, msg, resp, t0);
                 return DetailedExchange{
-                    Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                    Error::device_open(std::string{what} + ": " + adapter_display_name() + " cable disconnected"),
                     answered,
                     false,
                     std::nullopt,
@@ -414,7 +415,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
             if (resp.empty() && tx_.device_lost()) {
                 record_frame(what, msg, resp, t0);
                 return DetailedExchange{
-                    Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                    Error::device_open(std::string{what} + ": " + adapter_display_name() + " cable disconnected"),
                     answered,
                     false,
                     std::nullopt,
@@ -514,7 +515,7 @@ Med9Flasher::DetailedExchange Med9Flasher::poll_routine_detailed(
         tx_.keep_alive();
         if (tx_.device_lost()) {
             return DetailedExchange{
-                Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                Error::device_open(std::string{what} + ": " + adapter_display_name() + " cable disconnected"),
                 saw_reply,
                 false,
                 std::nullopt,

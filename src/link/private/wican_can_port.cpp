@@ -1188,7 +1188,12 @@ LinkHost merge_hosts(LinkHost primary,
 }
 
 LinkHost make_link_host() {
+#ifdef MED9_WICAN_ONLY
+    // No OpenPort backend in this build: the WiCAN Pro is the only adapter.
+    return make_wican_host();
+#else
     return merge_hosts(make_openport_host(), make_wican_host(), kWicanEndpointPrefix);
+#endif
 }
 
 } // namespace med9::link_private

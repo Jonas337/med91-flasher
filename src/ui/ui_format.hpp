@@ -22,6 +22,12 @@ struct StyledText {
     Tone tone = Tone::Neutral;
 };
 
+// Name of the raw-CAN adapter this build talks to: "WiCAN Pro" in a WiCAN-only
+// build (MED9_WICAN_ONLY), otherwise "OpenPort 2.0".
+[[nodiscard]] const char* adapter_display_name() noexcept;
+[[nodiscard]] std::string adapter_search_badge();
+[[nodiscard]] std::string adapter_connect_guidance();
+
 [[nodiscard]] StyledText format_cable_badge(const LinkSnapshot& link);
 
 [[nodiscard]] StyledText format_cable_guidance(const LinkSnapshot& link);

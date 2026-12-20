@@ -56,74 +56,113 @@ const char* log_level_tag(LogLevel level) {
     return "INFO";
 }
 
+// WiCAN-only builds (MED9_WICAN_ONLY) name the WiCAN Pro instead of the OpenPort.
+std::string wican_or(const char* wican_text, const char* openport_text) {
+#ifdef MED9_WICAN_ONLY
+    (void)openport_text;
+    return wican_text;
+#else
+    (void)wican_text;
+    return openport_text;
+#endif
+}
+
 } // namespace
 
+const char* adapter_display_name() noexcept {
+#ifdef MED9_WICAN_ONLY
+    return "WiCAN Pro";
+#else
+    return "OpenPort 2.0";
+#endif
+}
+
+std::string adapter_search_badge() {
+    return std::string{"Searching for "} + adapter_display_name() + "...";
+}
+
+std::string adapter_connect_guidance() {
+    return wican_or(
+        "Connect a WiCAN Pro: enable its J2534 server, then use USB (192.168.82.1) or Wi-Fi "
+        "(192.168.80.1).",
+        "Connect an OpenPort 2.0 cable over USB.");
+}
+
 StyledText format_cable_badge(const LinkSnapshot& link) {
+    const std::string name = adapter_display_name();
     switch (link.state) {
     case CableState::Connected:
         return {
-            !link.active_label.empty() ? link.active_label : std::string{"OpenPort 2.0 connected"},
+            !link.active_label.empty() ? link.active_label : name + " connected",
             Tone::Ok,
         };
     case CableState::Searching:
         return {
             !link.auto_selected ? std::string{"Selected cable disconnected"}
-                                : std::string{"Searching for OpenPort 2.0..."},
+                                : "Searching for " + name + "...",
             Tone::Neutral,
         };
     case CableState::DriverBlocked:
-        return {"OpenPort 2.0 driver blocked", Tone::Error};
+        return {name + " driver blocked", Tone::Error};
     case CableState::PermissionDenied:
-        return {"OpenPort 2.0 permission denied", Tone::Error};
+        return {name + " permission denied", Tone::Error};
     case CableState::Busy:
-        return {"OpenPort 2.0 in use", Tone::Warning};
+        return {name + " in use", Tone::Warning};
     case CableState::OpenFailed:
-        return {"OpenPort 2.0 open failed", Tone::Error};
+        return {name + " open failed", Tone::Error};
     }
-    return {"Searching for OpenPort 2.0...", Tone::Neutral};
+    return {"Searching for " + name + "...", Tone::Neutral};
 }
 
 StyledText format_cable_guidance(const LinkSnapshot& link) {
+    const std::string name = adapter_display_name();
     switch (link.state) {
     case CableState::Connected:
         return {"", Tone::Neutral};
     case CableState::Searching:
         return {
-            !link.guidance.empty() ? link.guidance
-                                   : std::string{"Connect an OpenPort 2.0 cable over USB."},
+            !link.guidance.empty() ? link.guidance : adapter_connect_guidance(),
             Tone::Neutral,
         };
     case CableState::DriverBlocked:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{
+                : wican_or(
+                      "WiCAN Pro is not reachable. Check that its J2534 server is enabled and "
+                      "that the WiCAN is on the network.",
                       "OpenPort 2.0 driver problem detected. Install openport-winusb "
                       "(Microsoft-signed WinUSB driver, works with Windows 11 Memory Integrity "
-                      "enabled)."},
+                      "enabled)."),
             Tone::Error,
         };
     case CableState::PermissionDenied:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{
+                : wican_or(
+                      "Permission denied opening the WiCAN Pro. Close other J2534 applications "
+                      "and retry.",
                       "Permission denied for the OpenPort 2.0 serial device. Add your user to "
-                      "dialout or install a udev rule for USB 0403:cc4d."},
+                      "dialout or install a udev rule for USB 0403:cc4d."),
             Tone::Error,
         };
     case CableState::Busy:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{"Close any other application using the OpenPort 2.0 cable."},
+                : "Close any other application using the " + name + ".",
             Tone::Warning,
         };
     case CableState::OpenFailed:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{"Failed to initialize the OpenPort 2.0 cable. Check the driver and reconnect."},
+                : wican_or(
+                      "Failed to connect to the WiCAN Pro. Check that its J2534 server is "
+                      "enabled and that the WiCAN is reachable.",
+                      "Failed to initialize the OpenPort 2.0 cable. Check the driver and "
+                      "reconnect."),
             Tone::Error,
         };
     }
@@ -135,7 +174,14 @@ bool should_show_cable_picker(const LinkSnapshot& link) noexcept {
 }
 
 bool should_show_fix_driver_button(const LinkSnapshot& link, bool is_windows) noexcept {
+#ifdef MED9_WICAN_ONLY
+    // No OpenPort driver in a WiCAN-only build: nothing to repair.
+    (void)link;
+    (void)is_windows;
+    return false;
+#else
     return is_windows && link.state == CableState::DriverBlocked;
+#endif
 }
 
 bool should_show_fix_driver_button(const LinkSnapshot& link) noexcept {
@@ -178,7 +224,8 @@ StyledText format_write_hint(const VoltageSnapshot& voltage) {
         break;
     case VoltageStatus::ReadFailed:
         return {
-            "Voltage read failed — check the OpenPort 2.0 cable connection and retry.",
+            "Voltage read failed — check the " + std::string{adapter_display_name()} +
+                " connection and retry.",
             Tone::Error,
         };
     case VoltageStatus::Unavailable:

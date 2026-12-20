@@ -1,5 +1,6 @@
 #include "engine.hpp"
 
+#include "adapter_name.hpp"
 #include "capture.hpp"
 #include "driver_repair.hpp"
 #include "private/engine_impl.hpp"
@@ -215,17 +216,17 @@ void Engine::Impl::poll_idle_link() {
                 LogLevel level = LogLevel::Error;
                 switch (snap_link.state) {
                     case CableState::DriverBlocked:
-                        issue_msg = "OpenPort 2.0 driver blocked";
+                        issue_msg = std::string{adapter_display_name()} + " driver blocked";
                         break;
                     case CableState::PermissionDenied:
-                        issue_msg = "OpenPort 2.0 permission denied";
+                        issue_msg = std::string{adapter_display_name()} + " permission denied";
                         break;
                     case CableState::Busy:
-                        issue_msg = "OpenPort 2.0 in use";
+                        issue_msg = std::string{adapter_display_name()} + " in use";
                         level = LogLevel::Warning;
                         break;
                     case CableState::OpenFailed:
-                        issue_msg = "OpenPort 2.0 open failed";
+                        issue_msg = std::string{adapter_display_name()} + " open failed";
                         break;
                     case CableState::Searching:
                     case CableState::Connected:
@@ -306,12 +307,15 @@ void Engine::Impl::handle_select_cable(const CmdSelectCable& cmd) {
         state.voltage = VoltageSnapshot{};
         state.last_flash_verdict = FlashVerdict::None;
         state.last_error.clear();
-        state.status_text = selected_cable_id.empty() ? "Auto-selecting OpenPort 2.0 cable." : "Cable selected.";
+        state.status_text = selected_cable_id.empty()
+                                ? std::string{"Auto-selecting "} + adapter_display_name() + " cable."
+                                : std::string{"Cable selected."};
         state.gates = engine_private::compute_gates(
             state.activity, state.voltage, abort_pending.load(std::memory_order_acquire));
         append_log_locked(
             LogLevel::Info,
-            "Selected OpenPort 2.0 cable: " + (selected_cable_id.empty() ? std::string{"Auto"} : selected_cable_id));
+            std::string{"Selected "} + adapter_display_name() + " cable: " +
+                (selected_cable_id.empty() ? std::string{"Auto"} : selected_cable_id));
     }
 
     bool queue_empty = false;

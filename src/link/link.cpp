@@ -1,5 +1,6 @@
 #include "link.hpp"
 #include "capture.hpp"
+#include "adapter_name.hpp"
 #include "private/can_port.hpp"
 #include "private/openport_test_hooks.hpp"
 #include "private/tp20_channel.hpp"
@@ -46,7 +47,7 @@ struct Link::Impl {
             return host.open(endpoint_id);
         }
         lp::HostOpenResult out;
-        out.error = Error::device_open("No OpenPort 2.0 host configured.");
+        out.error = Error::device_open(std::string{"No "} + adapter_display_name() + " host configured.");
         return out;
     }
 
@@ -57,7 +58,8 @@ struct Link::Impl {
             return err;
         }
         std::string msg =
-            err.message.empty() ? "Failed to open OpenPort 2.0 cable" : std::move(err.message);
+            err.message.empty() ? std::string{"Failed to open "} + adapter_display_name() + " cable"
+                                : std::move(err.message);
         return Error::device_open(std::move(msg));
     }
 
@@ -67,7 +69,7 @@ struct Link::Impl {
             return ok();
         }
         if (tp20.aborted()) {
-            return Error::aborted("Aborted while opening OpenPort 2.0");
+            return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
         }
         if (!has_open_callback()) {
             return Error::device_open("No OpenPort 2.0 host configured.");
@@ -79,7 +81,7 @@ struct Link::Impl {
                 if (opened.ok()) {
                     opened.port->close();
                 }
-                return Error::aborted("Aborted while opening OpenPort 2.0");
+                return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
             }
             if (!opened.ok()) {
                 return normalize_open_error(std::move(opened.error));
@@ -93,7 +95,7 @@ struct Link::Impl {
         if (host.probe) {
             const lp::HostProbe probed = host.probe();
             if (tp20.aborted()) {
-                return Error::aborted("Aborted while opening OpenPort 2.0");
+                return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
             }
             std::optional<Error> first_open_err;
             bool first_open_is_searching = true;
@@ -102,14 +104,14 @@ struct Link::Impl {
                     continue;
                 }
                 if (tp20.aborted()) {
-                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                    return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
                 }
                 lp::HostOpenResult opened = invoke_open(c.id);
                 if (tp20.aborted()) {
                     if (opened.ok()) {
                         opened.port->close();
                     }
-                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                    return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
                 }
                 if (opened.ok()) {
                     port = std::move(opened.port);
@@ -132,20 +134,20 @@ struct Link::Impl {
             std::string msg;
             switch (probed.health) {
                 case LinkHealth::DriverBlocked:
-                    msg = "OpenPort 2.0 driver is blocked";
+                    msg = std::string{adapter_display_name()} + " driver is blocked";
                     break;
                 case LinkHealth::PermissionDenied:
-                    msg = "Permission denied opening OpenPort 2.0";
+                    msg = std::string{"Permission denied opening "} + adapter_display_name();
                     break;
                 case LinkHealth::Busy:
-                    msg = "OpenPort 2.0 cable is in use by another application";
+                    msg = std::string{adapter_display_name()} + " cable is in use by another application";
                     break;
                 case LinkHealth::OpenFailed:
-                    msg = "Failed to open OpenPort 2.0 cable";
+                    msg = std::string{"Failed to open "} + adapter_display_name() + " cable";
                     break;
                 case LinkHealth::Searching:
                 case LinkHealth::Connected:
-                    msg = "No OpenPort 2.0 cable detected";
+                    msg = std::string{"No "} + adapter_display_name() + " cable detected";
                     break;
             }
             if (!probed.guidance.empty()) {
@@ -159,7 +161,7 @@ struct Link::Impl {
             if (opened.ok()) {
                 opened.port->close();
             }
-            return Error::aborted("Aborted while opening OpenPort 2.0");
+            return Error::aborted(std::string{"Aborted while opening "} + adapter_display_name());
         }
         if (!opened.ok()) {
             return normalize_open_error(std::move(opened.error));
@@ -183,7 +185,7 @@ struct Link::Impl {
             }
             if (target == nullptr) {
                 out.health = LinkHealth::Searching;
-                out.guidance = "Selected OpenPort 2.0 cable is not connected.";
+                out.guidance = std::string{"Selected "} + adapter_display_name() + " cable is not connected.";
                 return;
             }
             if (!target->ready) {
@@ -331,7 +333,7 @@ LinkStatus Link::poll() {
         }
         if (target == nullptr) {
             out.health = LinkHealth::Searching;
-            out.guidance = "Selected OpenPort 2.0 cable is not connected.";
+            out.guidance = std::string{"Selected "} + adapter_display_name() + " cable is not connected.";
             out.voltage = VoltageReading::unavailable();
             return out;
         }
@@ -524,7 +526,7 @@ VoltageReading Link::read_voltage() {
         return VoltageReading::unavailable(opened.error().message);
     }
     if (impl_->port == nullptr) {
-        return VoltageReading::unavailable("OpenPort 2.0 device not open");
+        return VoltageReading::unavailable(std::string{adapter_display_name()} + " device not open");
     }
     const auto res = impl_->port->read_vbatt();
     if (res.ok()) {
