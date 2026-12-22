@@ -54,8 +54,9 @@ Builds that include the `openport2` library need no J2534 driver:
 
 ![Live Data with limits](docs/live-data.png)
 
-- **Presets** store a list of measurements with its limits. Switch between them at any time except during a recording; live data restarts by itself. A preset finds its measurements by name, so it also works on another engine code, and tells you what that ECU does not have.
-- **Limits** (double-click a row) turn a measurement yellow, then orange, then flashing red, when it rises to or falls to the values you set. The banner shows the worst one in large letters. Every sample counts, even a spike between two screen updates, and red stays on for two seconds.
+- **Presets** store a list of measurements together with their limits. After changing either, press *Save*. Switch between presets at any time except during a recording; live data restarts by itself. A preset finds its measurements by name, so it also works on another engine code, and tells you what that ECU does not have.
+- **Limits** (double-click a row) turn a measurement yellow, then orange, then flashing red. Each measurement can have a lower bound, an upper bound, or both. The banner shows the worst one in large letters. Every sample counts, even a spike between two screen updates, and red stays on for two seconds.
+- **Measuring Blocks** counts the blocks the ECU is asked for. Each block is a request of its own, so two blocks halve the sample rate and three bring it down to a third. Up to four values from the same block cost nothing extra; point at the counter to see which blocks are active.
 - **Record** starts a run and stops it again. With the name `log.csv` the runs become `log.csv`, `log_2.csv`, `log_3.csv`, and so on. Existing files are never overwritten.
 - **Format** chooses between the original CSV layout and one that opens directly in [ECUxPlot](https://github.com/nyetwurk/ECUxPlot). The ECUxPlot layout needs *Engine Speed (G28)* in the list and holds numbers only.
 

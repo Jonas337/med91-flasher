@@ -12,46 +12,79 @@
 namespace med9::ui {
 namespace {
 
-// Written so that "stricter" is always the larger number, for both sides.
-[[nodiscard]] double strictness(LimitSide side, double value) noexcept {
-    return side == LimitSide::Above ? value : -value;
+constexpr const char* kDash = "\xE2\x80\x93";
+
+// `sign` turns a lower bound into an upper one: stricter is then always the larger number.
+constexpr double kUpper = 1.0;
+constexpr double kLower = -1.0;
+
+[[nodiscard]] AlertLevel evaluate_bound(const Bound& bound, double value, double sign) noexcept {
+    const auto reached = [&](const std::optional<double>& threshold) {
+        return threshold.has_value() && sign * value >= sign * *threshold;
+    };
+    if (reached(bound.red)) {
+        return AlertLevel::Red;
+    }
+    if (reached(bound.orange)) {
+        return AlertLevel::Orange;
+    }
+    return reached(bound.yellow) ? AlertLevel::Yellow : AlertLevel::None;
+}
+
+[[nodiscard]] bool gets_stricter(const Bound& bound, double sign) noexcept {
+    std::optional<double> previous;
+    for (const auto& threshold : {bound.yellow, bound.orange, bound.red}) {
+        if (!threshold.has_value()) {
+            continue;
+        }
+        if (previous.has_value() && sign * *threshold <= sign * *previous) {
+            return false;
+        }
+        previous = threshold;
+    }
+    return true;
+}
+
+// The threshold reached first.
+[[nodiscard]] std::optional<double> first_threshold(const Bound& bound) noexcept {
+    return bound.yellow ? bound.yellow : (bound.orange ? bound.orange : bound.red);
+}
+
+[[nodiscard]] std::string format_bound(const char* sign, const Bound& bound) {
+    const auto part = [](const std::optional<double>& v) { return v.has_value() ? format_number(*v) : kDash; };
+    return std::string{sign} + " " + part(bound.yellow) + " / " + part(bound.orange) + " / " + part(bound.red);
 }
 
 } // namespace
 
+bool operator==(const Bound& a, const Bound& b) noexcept {
+    return a.yellow == b.yellow && a.orange == b.orange && a.red == b.red;
+}
+
 bool operator==(const Limit& a, const Limit& b) noexcept {
-    return a.side == b.side && a.yellow == b.yellow && a.orange == b.orange && a.red == b.red;
+    return a.lower == b.lower && a.upper == b.upper;
 }
 
 AlertLevel evaluate_limit(const Limit& limit, const MeasuringRow& row) noexcept {
     if (!row.has_number) {
         return AlertLevel::None;
     }
-    const double value = strictness(limit.side, limit.side == LimitSide::Above ? row.recent_max : row.recent_min);
-    const auto reached = [&](const std::optional<double>& threshold) {
-        return threshold.has_value() && value >= strictness(limit.side, *threshold);
-    };
-    if (reached(limit.red)) {
-        return AlertLevel::Red;
-    }
-    if (reached(limit.orange)) {
-        return AlertLevel::Orange;
-    }
-    return reached(limit.yellow) ? AlertLevel::Yellow : AlertLevel::None;
+    return std::max(
+        evaluate_bound(limit.lower, row.recent_min, kLower),
+        evaluate_bound(limit.upper, row.recent_max, kUpper));
 }
 
 std::string check_limit(const Limit& limit) {
-    std::optional<double> previous;
-    for (const auto& threshold : {limit.yellow, limit.orange, limit.red}) {
-        if (!threshold.has_value()) {
-            continue;
-        }
-        const double strict = strictness(limit.side, *threshold);
-        if (previous.has_value() && strict <= *previous) {
-            return limit.side == LimitSide::Above ? "Each next limit has to be higher: yellow, then orange, then red."
-                                                  : "Each next limit has to be lower: yellow, then orange, then red.";
-        }
-        previous = strict;
+    if (!gets_stricter(limit.lower, kLower)) {
+        return "Too low: each next limit has to be lower, yellow, then orange, then red.";
+    }
+    if (!gets_stricter(limit.upper, kUpper)) {
+        return "Too high: each next limit has to be higher, yellow, then orange, then red.";
+    }
+    const auto low = first_threshold(limit.lower);
+    const auto high = first_threshold(limit.upper);
+    if (low.has_value() && high.has_value() && *low >= *high) {
+        return "The \"too low\" limits have to be below the \"too high\" limits.";
     }
     return {};
 }
@@ -63,14 +96,14 @@ std::string format_number(double value) {
 }
 
 std::string format_limit(const Limit& limit) {
-    if (!limit.is_set()) {
-        return {};
+    std::string out;
+    if (limit.lower.is_set()) {
+        out = format_bound("\xE2\x89\xA4", limit.lower);
     }
-    const auto part = [](const std::optional<double>& v) {
-        return v.has_value() ? format_number(*v) : std::string{"\xE2\x80\x93"};
-    };
-    return (limit.side == LimitSide::Above ? "\xE2\x89\xA5 " : "\xE2\x89\xA4 ") + part(limit.yellow) + " / " +
-           part(limit.orange) + " / " + part(limit.red);
+    if (limit.upper.is_set()) {
+        out += (out.empty() ? "" : "   ") + format_bound("\xE2\x89\xA5", limit.upper);
+    }
+    return out;
 }
 
 std::optional<double> parse_number(std::string_view text) {
@@ -98,7 +131,7 @@ void AlertTracker::update(
     for (std::size_t i = 0; i < items.size(); ++i) {
         State& state = rows_[i];
         state.level = i < rows.size() ? evaluate_limit(items[i].limit, rows[i]) : AlertLevel::None;
-        if (!items[i].limit.red.has_value()) {
+        if (!items[i].limit.has_red()) {
             state.red_until.reset();
         } else if (state.level == AlertLevel::Red) {
             state.red_until = now_ms + kRedHoldMs;
@@ -135,12 +168,21 @@ AlertBanner format_alert_banner(
         return out;
     }
     out.level = alerts.worst();
+    // One measurement and a count, so that the first words stay readable however many alarm.
     std::string values;
+    std::size_t more = 0;
     for (std::size_t i = 0; i < items.size() && i < rows.size(); ++i) {
-        if (out.level != AlertLevel::None && alerts.level(i) == out.level) {
-            values += (values.empty() ? "" : "   ") + items[i].item.name + " " +
-                      format_measuring_value(rows[i].value_text, rows[i].unit);
+        if (out.level == AlertLevel::None || alerts.level(i) != out.level) {
+            continue;
         }
+        if (values.empty()) {
+            values = items[i].item.name + " " + format_measuring_value(rows[i].value_text, rows[i].unit);
+        } else {
+            ++more;
+        }
+    }
+    if (more > 0) {
+        values += "  (+" + std::to_string(more) + " more)";
     }
     switch (out.level) {
     case AlertLevel::None:
@@ -179,6 +221,17 @@ ResolvedPreset resolve_preset(const Preset& preset, const std::vector<MeasuringI
             out.missing.push_back(wanted.item.name);
         }
     }
+    return out;
+}
+
+std::vector<int> measuring_blocks(const std::vector<WatchItem>& items) {
+    std::vector<int> out;
+    out.reserve(items.size());
+    for (const WatchItem& w : items) {
+        out.push_back(w.item.group);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 

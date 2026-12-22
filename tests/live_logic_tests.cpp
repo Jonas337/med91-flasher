@@ -18,14 +18,10 @@ med9::MeasuringRow row_at(double lo, double hi) {
     return row;
 }
 
-Limit limit(LimitSide side, std::optional<double> y, std::optional<double> o, std::optional<double> r) {
-    Limit out;
-    out.side = side;
-    out.yellow = y;
-    out.orange = o;
-    out.red = r;
-    return out;
-}
+using Step = std::optional<double>;
+
+Limit above(Step y, Step o, Step r) { return Limit{{}, {y, o, r}}; }
+Limit below(Step y, Step o, Step r) { return Limit{{y, o, r}, {}}; }
 
 WatchItem watch(const char* name, Limit l = {}) {
     WatchItem w;
@@ -39,7 +35,7 @@ WatchItem watch(const char* name, Limit l = {}) {
 } // namespace
 
 TEST_CASE("Limits: rising values go yellow, orange, red at the thresholds") {
-    const Limit boost = limit(LimitSide::Above, 2000.0, 2200.0, 2400.0);
+    const Limit boost = above(2000.0, 2200.0, 2400.0);
     CHECK(evaluate_limit(boost, row_at(900, 1999.9)) == AlertLevel::None);
     CHECK(evaluate_limit(boost, row_at(900, 2000)) == AlertLevel::Yellow);
     CHECK(evaluate_limit(boost, row_at(900, 2200)) == AlertLevel::Orange);
@@ -48,29 +44,65 @@ TEST_CASE("Limits: rising values go yellow, orange, red at the thresholds") {
 }
 
 TEST_CASE("Limits: falling values, e.g. knock retard, use the lowest value") {
-    const Limit knock = limit(LimitSide::Below, -3.0, -6.0, -9.0);
+    const Limit knock = below(-3.0, -6.0, -9.0);
     CHECK(evaluate_limit(knock, row_at(-2.9, 0)) == AlertLevel::None);
     CHECK(evaluate_limit(knock, row_at(-3, 0)) == AlertLevel::Yellow);
     CHECK(evaluate_limit(knock, row_at(-6.5, 0)) == AlertLevel::Orange);
     CHECK(evaluate_limit(knock, row_at(-12, 0)) == AlertLevel::Red);
 }
 
+TEST_CASE("Limits: a lower and an upper bound watch the value at the same time") {
+    const Limit lambda{{0.85, 0.80, 0.75}, {1.00, 1.05, 1.10}};
+    CHECK(evaluate_limit(lambda, row_at(0.90, 0.95)) == AlertLevel::None);
+    CHECK(evaluate_limit(lambda, row_at(0.84, 0.90)) == AlertLevel::Yellow);
+    CHECK(evaluate_limit(lambda, row_at(0.90, 1.06)) == AlertLevel::Orange);
+    CHECK(evaluate_limit(lambda, row_at(0.70, 0.90)) == AlertLevel::Red);
+    CHECK(evaluate_limit(lambda, row_at(0.90, 1.10)) == AlertLevel::Red);
+    // Both sides reached within the window: the worse one counts.
+    CHECK(evaluate_limit(lambda, row_at(0.84, 1.20)) == AlertLevel::Red);
+    CHECK(evaluate_limit(lambda, row_at(0.74, 1.01)) == AlertLevel::Red);
+
+    CHECK(check_limit(lambda).empty());
+    CHECK(format_limit(lambda) == "\xE2\x89\xA4 0.85 / 0.8 / 0.75   \xE2\x89\xA5 1 / 1.05 / 1.1");
+    CHECK(lambda.has_red());
+    // Overlapping bounds would alarm at every value.
+    CHECK(check_limit(Limit{{1.2, {}, {}}, {1.0, {}, {}}}).find("below") != std::string::npos);
+    CHECK(check_limit(Limit{{{}, {}, 1.0}, {{}, {}, 1.0}}).find("below") != std::string::npos);
+    CHECK(check_limit(Limit{{0.8, 0.9, {}}, {1.0, {}, {}}}).find("Too low") != std::string::npos);
+
+    AlertTracker alerts; // red is held for the lower side too
+    alerts.update({watch("Lambda", lambda)}, {row_at(0.74, 0.9)}, 0);
+    alerts.update({watch("Lambda", lambda)}, {row_at(0.9, 0.9)}, 1'000);
+    CHECK(alerts.worst() == AlertLevel::Red);
+}
+
+TEST_CASE("Measuring blocks are counted once, however many of their values are watched") {
+    std::vector<WatchItem> items = {watch("a"), watch("b"), watch("c"), watch("d")};
+    items[0].item.group = 115U;
+    items[1].item.group = 3U;
+    items[2].item.group = 115U;
+    items[2].item.field = 4U;
+    items[3].item.group = 20U;
+    CHECK(measuring_blocks(items) == std::vector<int>{3, 20, 115});
+    CHECK(measuring_blocks({}).empty());
+}
+
 TEST_CASE("Limits: every threshold is optional, and they have to get stricter") {
-    const Limit only_red = limit(LimitSide::Above, {}, {}, 5.0);
+    const Limit only_red = above({}, {}, 5.0);
     CHECK(evaluate_limit(only_red, row_at(0, 4.9)) == AlertLevel::None);
     CHECK(evaluate_limit(only_red, row_at(0, 5.0)) == AlertLevel::Red);
     CHECK_FALSE(Limit{}.is_set());
     CHECK(evaluate_limit(Limit{}, row_at(-1e9, 1e9)) == AlertLevel::None);
 
     CHECK(check_limit(only_red).empty());
-    CHECK(check_limit(limit(LimitSide::Above, 1.0, 2.0, 3.0)).empty());
-    CHECK(check_limit(limit(LimitSide::Below, -1.0, {}, -3.0)).empty());
-    CHECK(check_limit(limit(LimitSide::Above, 1.0, 1.0, {})).find("higher") != std::string::npos);
-    CHECK(check_limit(limit(LimitSide::Below, -3.0, {}, -1.0)).find("lower") != std::string::npos);
+    CHECK(check_limit(above(1.0, 2.0, 3.0)).empty());
+    CHECK(check_limit(below(-1.0, {}, -3.0)).empty());
+    CHECK(check_limit(above(1.0, 1.0, {})).find("higher") != std::string::npos);
+    CHECK(check_limit(below(-3.0, {}, -1.0)).find("lower") != std::string::npos);
 
     CHECK(format_limit(Limit{}).empty());
-    CHECK(format_limit(limit(LimitSide::Above, 2000.0, {}, 2400.0)) == "\xE2\x89\xA5 2000 / \xE2\x80\x93 / 2400");
-    CHECK(format_limit(limit(LimitSide::Below, 0.85, 0.8, 0.75)) == "\xE2\x89\xA4 0.85 / 0.8 / 0.75");
+    CHECK(format_limit(above(2000.0, {}, 2400.0)) == "\xE2\x89\xA5 2000 / \xE2\x80\x93 / 2400");
+    CHECK(format_limit(below(0.85, 0.8, 0.75)) == "\xE2\x89\xA4 0.85 / 0.8 / 0.75");
 }
 
 TEST_CASE("Limits: numbers may be typed with a decimal comma") {
@@ -83,7 +115,7 @@ TEST_CASE("Limits: numbers may be typed with a decimal comma") {
 }
 
 TEST_CASE("AlertTracker holds red after the value recovers; yellow and orange follow it at once") {
-    const std::vector<WatchItem> items = {watch("Knock", limit(LimitSide::Below, -3.0, -6.0, -9.0)), watch("RPM")};
+    const std::vector<WatchItem> items = {watch("Knock", below(-3.0, -6.0, -9.0)), watch("RPM")};
     AlertTracker alerts;
     alerts.update(items, {row_at(-4, -4), row_at(6000, 6000)}, 1'000);
     CHECK(alerts.level(0) == AlertLevel::Yellow);
@@ -103,8 +135,8 @@ TEST_CASE("AlertTracker holds red after the value recovers; yellow and orange fo
 
 TEST_CASE("Alert banner names the worst measurements in large letters") {
     const std::vector<WatchItem> items = {
-        watch("Boost", limit(LimitSide::Above, 2000.0, {}, 2400.0)),
-        watch("Knock 1", limit(LimitSide::Below, {}, {}, -9.0)),
+        watch("Boost", above(2000.0, {}, 2400.0)),
+        watch("Knock 1", below({}, {}, -9.0)),
     };
     AlertTracker alerts;
     std::vector<med9::MeasuringRow> rows = {row_at(2100, 2100), row_at(-1, -1)};
@@ -117,10 +149,13 @@ TEST_CASE("Alert banner names the worst measurements in large letters") {
     const AlertBanner red = format_alert_banner(items, rows, alerts, true);
     CHECK(red.level == AlertLevel::Red);
     CHECK(red.text == "LET OFF: Knock 1 -10");
+    rows[0] = row_at(2500, 2500);
+    alerts.update(items, rows, 100);
+    CHECK(format_alert_banner(items, rows, alerts, true).text == "LET OFF: Boost 2500  (+1 more)");
 }
 
 TEST_CASE("Presets follow a measurement to its place on another ECU and report what is missing") {
-    Preset preset{"Pull", {watch("Engine Speed (G28)"), watch("Boost", limit(LimitSide::Above, {}, {}, 2400.0)), watch("CDL only")}};
+    Preset preset{"Pull", {watch("Engine Speed (G28)"), watch("Boost", above({}, {}, 2400.0)), watch("CDL only")}};
     const std::vector<med9::MeasuringItem> axx = {
         {1U, 1U, "Something else", "", ""}, // sits where the preset had engine speed
         {3U, 2U, "engine speed (g28)", "/min", ""},
@@ -131,7 +166,7 @@ TEST_CASE("Presets follow a measurement to its place on another ECU and report w
     CHECK(out.items[0].item.group == 3U);
     CHECK(out.items[0].item.field == 2U);
     CHECK(out.items[1].item.group == 115U);
-    CHECK(out.items[1].limit.red == 2400.0);
+    CHECK(out.items[1].limit.upper.red == 2400.0);
     CHECK(out.missing == std::vector<std::string>{"CDL only"});
 
     CHECK(resolve_preset(preset, {}).items.size() == 3U); // no catalog: used as stored

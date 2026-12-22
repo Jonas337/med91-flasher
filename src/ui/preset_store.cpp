@@ -16,32 +16,51 @@
 namespace med9::ui {
 namespace {
 
-QJsonObject limit_to_json(const Limit& limit) {
+QJsonObject bound_to_json(const Bound& bound) {
     QJsonObject out;
-    out[QStringLiteral("when")] =
-        limit.side == LimitSide::Above ? QStringLiteral("above") : QStringLiteral("below");
     const auto put = [&](const QString& key, const std::optional<double>& v) {
         if (v.has_value()) {
             out[key] = *v;
         }
     };
-    put(QStringLiteral("yellow"), limit.yellow);
-    put(QStringLiteral("orange"), limit.orange);
-    put(QStringLiteral("red"), limit.red);
+    put(QStringLiteral("yellow"), bound.yellow);
+    put(QStringLiteral("orange"), bound.orange);
+    put(QStringLiteral("red"), bound.red);
     return out;
 }
 
-Limit limit_from_json(const QJsonObject& json) {
+Bound bound_from_json(const QJsonObject& json) {
     const auto get = [&](const QString& key) {
         const QJsonValue v = json.value(key);
         return v.isDouble() ? std::optional<double>{v.toDouble()} : std::nullopt;
     };
-    Limit out;
-    out.side = json.value(QStringLiteral("when")).toString() == QStringLiteral("below") ? LimitSide::Below
-                                                                                        : LimitSide::Above;
+    Bound out;
     out.yellow = get(QStringLiteral("yellow"));
     out.orange = get(QStringLiteral("orange"));
     out.red = get(QStringLiteral("red"));
+    return out;
+}
+
+QJsonObject limit_to_json(const Limit& limit) {
+    QJsonObject out;
+    if (limit.lower.is_set()) {
+        out[QStringLiteral("lower")] = bound_to_json(limit.lower);
+    }
+    if (limit.upper.is_set()) {
+        out[QStringLiteral("upper")] = bound_to_json(limit.upper);
+    }
+    return out;
+}
+
+Limit limit_from_json(const QJsonObject& json) {
+    Limit out;
+    out.lower = bound_from_json(json.value(QStringLiteral("lower")).toObject());
+    out.upper = bound_from_json(json.value(QStringLiteral("upper")).toObject());
+    // The first version had one side only: {"when": "above" | "below", "yellow": ..., ...}.
+    const QString when = json.value(QStringLiteral("when")).toString();
+    if (!when.isEmpty()) {
+        (when == QStringLiteral("below") ? out.lower : out.upper) = bound_from_json(json);
+    }
     return out;
 }
 

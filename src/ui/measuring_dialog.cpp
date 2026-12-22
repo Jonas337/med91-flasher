@@ -14,6 +14,7 @@
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QSignalBlocker>
+#include <QStringList>
 
 #include <algorithm>
 #include <array>
@@ -296,6 +297,10 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
       top_layout_(&top_bar_),
       search_label_(QStringLiteral("Search:"), &top_bar_),
       search_edit_(&top_bar_),
+      blocks_card_(&top_bar_),
+      blocks_layout_(&blocks_card_),
+      blocks_title_label_(QStringLiteral("Measuring Blocks:"), &blocks_card_),
+      blocks_value_label_(QStringLiteral("0"), &blocks_card_),
       rate_card_(&top_bar_),
       rate_layout_(&rate_card_),
       rate_title_label_(QStringLiteral("Sample Rate:"), &rate_card_),
@@ -361,6 +366,14 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     rate_value_label_.setFont(rate_font);
     rate_value_label_.setMinimumWidth(44);
     rate_value_label_.setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    blocks_card_.setFrameShape(QFrame::StyledPanel);
+    blocks_layout_.setContentsMargins(10, 4, 10, 4);
+    blocks_layout_.setSpacing(6);
+    blocks_value_label_.setFont(rate_font);
+    blocks_value_label_.setMinimumWidth(24);
+    blocks_value_label_.setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    blocks_layout_.addWidget(&blocks_title_label_);
+    blocks_layout_.addWidget(&blocks_value_label_);
     rate_layout_.addWidget(&rate_title_label_);
     rate_layout_.addWidget(&rate_value_label_);
     rate_layout_.addWidget(&rate_unit_label_);
@@ -368,6 +381,7 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     top_layout_.addWidget(&search_label_);
     top_layout_.addWidget(&search_edit_, 1);
     top_layout_.addSpacing(8);
+    top_layout_.addWidget(&blocks_card_);
     top_layout_.addWidget(&rate_card_);
 
     // Limit banner.
@@ -404,9 +418,8 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     watch_table_.verticalHeader()->setDefaultSectionSize(28);
     watch_table_.horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     watch_table_.horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
-    watch_table_.horizontalHeader()->setSectionResizeMode(kLimitsColumn, QHeaderView::Interactive);
-    watch_table_.setColumnWidth(1, 150);
-    watch_table_.setColumnWidth(kLimitsColumn, 140);
+    watch_table_.horizontalHeader()->setSectionResizeMode(kLimitsColumn, QHeaderView::ResizeToContents);
+    watch_table_.setColumnWidth(1, 130);
     delete_shortcut_.setContext(Qt::WidgetShortcut);
     preset_layout_.setContentsMargins(0, 0, 0, 0);
     preset_layout_.setSpacing(6);
@@ -420,8 +433,10 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     list_layout_.setContentsMargins(0, 0, 0, 0);
     list_layout_.setSpacing(6);
     limits_btn_.setToolTip(
-        QStringLiteral("Set when the selected measurement turns yellow, orange, and flashing red. "
-                       "Double-clicking a row does the same."));
+        QStringLiteral("Set when the selected measurement turns yellow, orange, and flashing red: too low, "
+                       "too high, or both. Double-clicking a row does the same."));
+    preset_save_btn_.setToolTip(QStringLiteral("Save the measurements and their limits in this preset."));
+    preset_save_as_btn_.setToolTip(QStringLiteral("Save the measurements and their limits as a new preset."));
     copy_btn_.setToolTip(QStringLiteral("Copy watched values to the clipboard (tab-separated)."));
     list_layout_.addWidget(&limits_btn_);
     list_layout_.addWidget(&remove_btn_);
@@ -908,8 +923,26 @@ void MeasuringDialog::show_rows_for_items() {
     }
     watch_model_.set_rows(watched_rows_);
     watch_model_.set_limits(watched_items_);
+    show_block_count();
     alerts_.clear();
     update_alerts();
+}
+
+void MeasuringDialog::show_block_count() {
+    const std::vector<int> blocks = measuring_blocks(watched_items_);
+    blocks_value_label_.setText(QString::number(blocks.size()));
+    QString text = QStringLiteral(
+        "Measuring blocks the ECU is asked for in every sample. Each one is a request of its own, so two\n"
+        "blocks halve the sample rate and three bring it down to a third. Values from the same block cost\n"
+        "nothing extra.");
+    if (!blocks.empty()) {
+        QStringList numbers;
+        for (const int block : blocks) {
+            numbers.append(QString::number(block));
+        }
+        text += QStringLiteral("\n\nActive: %1").arg(numbers.join(QStringLiteral(", ")));
+    }
+    blocks_card_.setToolTip(text);
 }
 
 void MeasuringDialog::watch_items_changed(bool modified) {
@@ -1071,6 +1104,10 @@ void MeasuringDialog::edit_limit(int row) {
     preset_modified_ = true;
     watch_model_.set_limits(watched_items_);
     refresh_preset_combo();
+    show_notice(
+        active_preset_.empty() ? std::string{"Limits set. \"Save As...\" keeps them together with this list as a preset."}
+                               : "Limits set. \"Save\" keeps them in the preset \"" + active_preset_ + "\".",
+        Tone::Neutral);
     update_alerts();
     update_controls_state();
 }

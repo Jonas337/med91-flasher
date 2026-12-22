@@ -87,6 +87,9 @@ public:
     void open_and_sync(const Snapshot& snap);
     void apply_snapshot(const Snapshot& snap);
 
+    // Offers to save a changed preset. False = the user wants to stay.
+    [[nodiscard]] bool settle_unsaved_changes();
+
 protected:
     void reject() override;
     void closeEvent(QCloseEvent* event) override;
@@ -111,10 +114,10 @@ private:
     // Presets and limits.
     void watch_items_changed(bool modified);
     void show_rows_for_items();
+    void show_block_count();
     void refresh_preset_combo();
     void on_preset_chosen(int index);
     void apply_preset(const std::string& name);
-    [[nodiscard]] bool settle_unsaved_changes();
     bool save_preset_as(std::string name);
     void on_save_preset();
     void on_save_preset_as();
@@ -176,6 +179,10 @@ private:
     QHBoxLayout top_layout_;
     QLabel search_label_;
     QLineEdit search_edit_;
+    QFrame blocks_card_;
+    QHBoxLayout blocks_layout_;
+    QLabel blocks_title_label_;
+    QLabel blocks_value_label_;
     QFrame rate_card_;
     QHBoxLayout rate_layout_;
     QLabel rate_title_label_;

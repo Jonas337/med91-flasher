@@ -321,7 +321,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             return;
         }
         engine_.abort();
-    } else if (live_snap.activity == Activity::Measuring) {
+    }
+    if (!measuring_dialog_.settle_unsaved_changes()) {
+        event->ignore();
+        return;
+    }
+    if (live_snap.activity == Activity::Measuring) {
         engine_.post(CmdStopMeasuring{});
     }
 

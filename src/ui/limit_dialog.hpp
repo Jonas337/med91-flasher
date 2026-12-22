@@ -2,17 +2,18 @@
 
 #include "live_logic.hpp"
 
-#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFormLayout>
+#include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QWidget>
 
+#include <array>
+
 namespace med9::ui {
 
-// Edits the thresholds of one measurement.
+// Edits the lower and upper thresholds of one measurement.
 class LimitDialog final : public QDialog {
 public:
     LimitDialog(const MeasuringItem& item, const Limit& current, QWidget* parent = nullptr);
@@ -25,11 +26,10 @@ protected:
 private:
     Limit limit_;
 
-    QFormLayout layout_;
-    QComboBox side_combo_;
-    QLineEdit yellow_edit_;
-    QLineEdit orange_edit_;
-    QLineEdit red_edit_;
+    QGridLayout layout_;
+    // Yellow, orange, red.
+    std::array<QLineEdit, 3> lower_edits_;
+    std::array<QLineEdit, 3> upper_edits_;
     QLabel hint_label_;
     QDialogButtonBox buttons_;
 };
