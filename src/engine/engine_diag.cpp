@@ -120,20 +120,96 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
         state.status_text = "Streaming live data...";
     }
 
-    std::optional<diag::DiagnosticCsvWriter> csv_writer;
-    bool csv_enabled = !cmd.csv_path.empty();
-    bool csv_pending_open = csv_enabled;
-    const double csv_start_sec = clock->now_sec();
+    // One recording: requested by a command, opened with the first sample after it.
+    struct Recording {
+        std::string base_path;
+        LogFormat format = LogFormat::Original;
+        bool numbered = false;
+        double start_sec = 0.0;
+        std::optional<diag::DiagnosticCsvWriter> writer;
+    };
+    std::optional<Recording> recording;
 
-    const auto close_csv_writer = [&]() {
-        if (csv_writer.has_value()) {
-            const Done flushed = csv_writer->flush();
-            if (!flushed.ok()) {
-                append_log(LogLevel::Warning, "CSV flush warning: " + flushed.error().message);
+    const auto finish_recording = [&]() {
+        if (recording.has_value() && recording->writer.has_value()) {
+            const std::size_t rows = recording->writer->rows_written();
+            const Done finished = recording->writer->finish();
+            if (finished.ok()) {
+                append_log(LogLevel::Info, "Recording finished: " + std::to_string(rows) + " rows.");
+            } else {
+                append_log(LogLevel::Warning, "CSV warning: " + finished.error().message);
             }
-            csv_writer.reset();
+        }
+        recording.reset();
+        const std::lock_guard<std::mutex> lock(state_mutex);
+        state.csv_recording_active = false;
+    };
+
+    const auto begin_recording = [&](const std::string& path, LogFormat format, bool numbered) {
+        finish_recording();
+        recording.emplace(Recording{path, format, numbered, clock->now_sec(), std::nullopt});
+        const std::lock_guard<std::mutex> lock(state_mutex);
+        state.csv_rows_written = 0U;
+        state.last_error.clear();
+    };
+
+    const auto fail_recording = [&](const Error& err) {
+        recording.reset();
+        const std::lock_guard<std::mutex> lock(state_mutex);
+        state.csv_recording_active = false;
+        state.last_error = err.message;
+        append_log_locked(LogLevel::Error, err.message);
+    };
+
+    const auto open_recording = [&](const std::vector<diag::MeasuringGroup>& sample) -> Done {
+        std::vector<diag::CsvColumn> cols;
+        if (!cmd.items.empty()) {
+            std::vector<diag::CsvColumn> requested;
+            requested.reserve(cmd.items.size());
+            for (const auto& item : cmd.items) {
+                requested.push_back(diag::CsvColumn{item.group, item.field, item.name, item.unit});
+            }
+            cols = diag::resolve_csv_columns(requested, sample);
+        } else {
+            cols = diag::build_csv_columns(sample, catalog_ptr(), detected_family);
+        }
+        MED9_TRY(path, engine_private::path_from_utf8(recording->base_path));
+        if (recording->numbered) {
+            path = diag::next_run_path(path);
+        }
+        MED9_TRY(writer, diag::DiagnosticCsvWriter::open(
+            path, cols,
+            recording->format == LogFormat::EcuxPlot ? diag::CsvFormat::EcuxPlot : diag::CsvFormat::Original));
+        recording->writer = std::move(writer);
+        const std::string file = engine_private::path_to_utf8(path);
+        const std::lock_guard<std::mutex> lock(state_mutex);
+        state.csv_file = file;
+        append_log_locked(LogLevel::Info, "Recording diagnostic CSV: " + file);
+        return ok();
+    };
+
+    const auto record_sample = [&](const std::vector<diag::MeasuringGroup>& sample) {
+        if (!recording.has_value() || sample.empty()) {
+            return;
+        }
+        if (!recording->writer.has_value()) {
+            const Done opened = open_recording(sample);
+            if (!opened.ok()) {
+                fail_recording(opened.error());
+                return;
+            }
+        }
+        const double elapsed = std::max(0.0, clock->now_sec() - recording->start_sec);
+        const Done written = recording->writer->write_sample(elapsed, sample, catalog_ptr());
+        if (!written.ok()) {
+            fail_recording(written.error());
         }
     };
+
+    if (!cmd.csv_path.empty()) {
+        begin_recording(cmd.csv_path, cmd.csv_format, cmd.csv_numbered);
+    }
+    engine_private::RecentRange recent;
 
     bool stop_measuring = false;
     while (!stop_measuring &&
@@ -141,7 +217,7 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
            !abort_requested.load(std::memory_order_acquire)) {
         const auto sample_res = diag_session->read_measuring_blocks(poll_groups);
         if (!sample_res.ok()) {
-            close_csv_writer();
+            finish_recording();
             set_idle_error(
                 sample_res.error().message,
                 sample_res.error().kind == ErrorKind::Aborted ? LogLevel::Warning : LogLevel::Error);
@@ -156,59 +232,9 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
             rows = engine_private::build_measuring_rows(sample, catalog_ptr(), detected_family);
         }
 
-        if (csv_enabled && !sample.empty()) {
-            if (csv_pending_open) {
-                std::vector<diag::CsvColumn> cols;
-                if (!cmd.items.empty()) {
-                    std::vector<diag::CsvColumn> requested;
-                    requested.reserve(cmd.items.size());
-                    for (const auto& item : cmd.items) {
-                        requested.push_back(diag::CsvColumn{item.group, item.field, item.name, item.unit});
-                    }
-                    cols = diag::resolve_csv_columns(requested, sample);
-                } else {
-                    cols = diag::build_csv_columns(sample, catalog_ptr(), detected_family);
-                }
-                auto csv_fs_path = engine_private::path_from_utf8(cmd.csv_path);
-                if (!csv_fs_path.ok()) {
-                    csv_enabled = false;
-                    csv_pending_open = false;
-                    const std::lock_guard<std::mutex> lock(state_mutex);
-                    state.csv_recording_active = false;
-                    state.last_error = csv_fs_path.error().message;
-                    append_log_locked(LogLevel::Error, csv_fs_path.error().message);
-                } else {
-                    auto opened = diag::DiagnosticCsvWriter::open(csv_fs_path.value(), cols);
-                    if (opened.ok()) {
-                        csv_writer = std::move(opened).value();
-                        csv_pending_open = false;
-                        append_log(LogLevel::Info, "Recording diagnostic CSV: " + cmd.csv_path);
-                    } else {
-                        csv_enabled = false;
-                        csv_pending_open = false;
-                        const std::lock_guard<std::mutex> lock(state_mutex);
-                        state.csv_recording_active = false;
-                        state.last_error = opened.error().message;
-                        append_log_locked(LogLevel::Error, opened.error().message);
-                    }
-                }
-            }
-            if (csv_writer.has_value()) {
-                double elapsed = clock->now_sec() - csv_start_sec;
-                if (elapsed < 0.0) {
-                    elapsed = 0.0;
-                }
-                const Done written = csv_writer->write_sample(elapsed, sample, catalog_ptr());
-                if (!written.ok()) {
-                    csv_enabled = false;
-                    csv_writer.reset();
-                    const std::lock_guard<std::mutex> lock(state_mutex);
-                    state.csv_recording_active = false;
-                    state.last_error = written.error().message;
-                    append_log_locked(LogLevel::Error, written.error().message);
-                }
-            }
-        }
+        recent.update(sample, clock->now_sec());
+        recent.apply(rows);
+        record_sample(sample);
 
         {
             const std::lock_guard<std::mutex> lock(state_mutex);
@@ -221,9 +247,9 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
                 diag_session->fast_timing_generation().has_value() &&
                 *diag_session->fast_timing_generation() == diag_session->channel_generation() &&
                 diag_session->channel_generation() > 0U;
-            state.csv_recording_active = csv_writer.has_value();
-            if (csv_writer.has_value()) {
-                state.csv_rows_written = csv_writer->rows_written();
+            state.csv_recording_active = recording.has_value() && recording->writer.has_value();
+            if (state.csv_recording_active) {
+                state.csv_rows_written = recording->writer->rows_written();
             }
         }
 
@@ -252,6 +278,19 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
                 stop_measuring = true;
                 break;
             }
+            if (std::holds_alternative<CmdStartRecording>(queue.front().cmd) ||
+                std::holds_alternative<CmdStopRecording>(queue.front().cmd)) {
+                const Command recording_cmd = std::move(queue.front().cmd);
+                queue.pop_front();
+                qlock.unlock();
+                if (const auto* start = std::get_if<CmdStartRecording>(&recording_cmd)) {
+                    begin_recording(start->csv_path, start->format, true);
+                } else {
+                    finish_recording();
+                }
+                qlock.lock();
+                continue;
+            }
             // Any non-stop command posted during measuring is refused so live measuring stays
             // single-flight (if a CmdStopMeasuring was queued behind it, stop cleanly).
             const bool has_stop = std::any_of(
@@ -270,7 +309,7 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
         }
     }
 
-    close_csv_writer();
+    finish_recording();
 
     const bool aborted_exit =
         !stop_measuring &&

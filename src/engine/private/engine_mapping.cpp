@@ -295,7 +295,7 @@ LinkSnapshot to_link_snapshot(const LinkStatus& status) {
     out.preferred_id = status.preferred_id;
     out.choices.reserve(status.choices.size());
     for (const auto& c : status.choices) {
-        out.choices.push_back(CableOption{c.id, c.label, c.ready});
+        out.choices.push_back(CableOption{c.id, c.label, c.ready, c.manual_only});
     }
     return out;
 }
@@ -594,6 +594,36 @@ std::vector<MeasuringRow> build_watched_measuring_rows(
         rows.push_back(std::move(row));
     }
     return rows;
+}
+
+void RecentRange::update(std::span<const diag::MeasuringGroup> sample, double now_sec) {
+    for (const auto& mg : sample) {
+        for (std::size_t idx = 0U; idx < mg.fields.size(); ++idx) {
+            const double value = mg.fields.at(idx).value;
+            if (!std::isfinite(value)) {
+                continue;
+            }
+            auto& history = history_[{mg.group, static_cast<std::uint8_t>(idx + 1U)}];
+            history.emplace_back(now_sec, value);
+            while (history.front().first < now_sec - kRecentSec) {
+                history.pop_front();
+            }
+        }
+    }
+}
+
+void RecentRange::apply(std::span<MeasuringRow> rows) const {
+    for (MeasuringRow& row : rows) {
+        const auto it = history_.find({row.group, row.field});
+        row.has_number = it != history_.end();
+        if (row.has_number) {
+            const auto [lo, hi] = std::minmax_element(
+                it->second.begin(), it->second.end(),
+                [](const auto& a, const auto& b) { return a.second < b.second; });
+            row.recent_min = lo->second;
+            row.recent_max = hi->second;
+        }
+    }
 }
 
 std::vector<MeasuringRow> build_measuring_rows(

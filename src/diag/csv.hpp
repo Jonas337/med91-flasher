@@ -59,6 +59,15 @@ struct CsvColumn {
     std::span<const MeasuringGroup> sample,
     const DiagCatalog* catalog = nullptr);
 
+// The file for the next run of a log named `base`: "log.csv", then "log_2.csv", "log_3.csv", ...
+// Counts on from the highest number present, so runs stay in order and nothing is overwritten.
+[[nodiscard]] std::filesystem::path next_run_path(const std::filesystem::path& base);
+
+enum class CsvFormat {
+    Original, // "Time (s),Engine Speed (G28) (/min),..."
+    EcuxPlot, // see ecuxplot.hpp
+};
+
 // Streaming UTF-8 Diagnostic CSV file writer (move-only, RAII close, Result-based error handling).
 class DiagnosticCsvWriter {
 public:
@@ -70,7 +79,8 @@ public:
 
     [[nodiscard]] static Result<DiagnosticCsvWriter> open(
         const std::filesystem::path& path,
-        std::span<const CsvColumn> columns);
+        std::span<const CsvColumn> columns,
+        CsvFormat format = CsvFormat::Original);
 
     [[nodiscard]] Done write_row(double elapsed_sec, std::span<const std::string> values);
     [[nodiscard]] Done write_sample(
@@ -78,6 +88,10 @@ public:
         std::span<const MeasuringGroup> sample,
         const DiagCatalog* catalog = nullptr);
     [[nodiscard]] Done flush();
+
+    // Ends the log. An ECUxPlot file loses the columns that never held a number, and repeated
+    // names; that rewrites the file, and if it fails the complete original stays.
+    [[nodiscard]] Done finish();
 
     [[nodiscard]] std::size_t rows_written() const noexcept { return rows_written_; }
     [[nodiscard]] const std::vector<CsvColumn>& columns() const noexcept { return columns_; }
@@ -89,6 +103,11 @@ private:
 
     std::ofstream stream_;
     std::vector<CsvColumn> columns_;
+    CsvFormat format_ = CsvFormat::Original;
+    std::filesystem::path path_;
+    // ECUxPlot only, by column index: which ones held a number so far, and which is engine speed.
+    std::vector<bool> ecux_has_data_;
+    std::size_t ecux_rpm_ = 0U;
     std::size_t rows_written_ = 0U;
 };
 

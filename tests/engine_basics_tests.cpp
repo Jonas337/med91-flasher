@@ -136,6 +136,37 @@ TEST_CASE("derive_poll_groups filters out-of-range IDs and deduplicates in both 
     CHECK(watched_out == std::vector<std::uint8_t>{3U, 1U});
 }
 
+TEST_CASE("RecentRange keeps a one-sample spike visible for a quarter second") {
+    const auto sample = [](double value) {
+        med9::diag::MeasuringField number;
+        number.value = value;
+        return std::vector<med9::diag::MeasuringGroup>{{20U, {number, med9::diag::MeasuringField{}}}};
+    };
+    std::vector<med9::MeasuringRow> rows(3U);
+    rows[0].group = 20U;
+    rows[0].field = 1U;
+    rows[1].group = 20U;
+    rows[1].field = 2U; // text only
+    rows[2].group = 21U;
+    rows[2].field = 1U; // never answered
+
+    med9::engine_private::RecentRange recent;
+    recent.update(sample(0.0), 10.00);
+    recent.update(sample(-9.0), 10.02);
+    recent.update(sample(-0.5), 10.04);
+    recent.apply(rows);
+    REQUIRE(rows[0].has_number);
+    CHECK(rows[0].recent_min == doctest::Approx(-9.0));
+    CHECK(rows[0].recent_max == doctest::Approx(0.0));
+    CHECK_FALSE(rows[1].has_number);
+    CHECK_FALSE(rows[2].has_number);
+
+    recent.update(sample(-0.5), 10.30);
+    recent.apply(rows);
+    CHECK(rows[0].recent_min == doctest::Approx(-0.5));
+    CHECK(rows[0].recent_max == doctest::Approx(-0.5));
+}
+
 TEST_CASE("decode_ecu_identity collapses whitespace before run comparison and clears placeholder vw_sw") {
     // 1. Space-padded trailing field longer than component descriptor must not wipe system_name.
     {

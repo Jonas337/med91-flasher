@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 #include "csv.hpp"
+#include "ecuxplot.hpp"
 
 #include <doctest/doctest.h>
 
@@ -130,4 +131,110 @@ TEST_CASE("DiagnosticCsvWriter::open returns ErrorKind::Io without throwing on n
     REQUIRE(!res.ok());
     CHECK(res.error().kind == med9::ErrorKind::Io);
     CHECK(res.error().message.find("out.csv") != std::string::npos);
+}
+
+namespace {
+
+struct TempLogDir {
+    std::filesystem::path path = std::filesystem::temp_directory_path() / "med9_runs_test";
+    TempLogDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path);
+    }
+    ~TempLogDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    TempLogDir(const TempLogDir&) = delete;
+    TempLogDir& operator=(const TempLogDir&) = delete;
+
+    void touch(const char* name) const { std::ofstream(path / name) << "x"; }
+    [[nodiscard]] std::string next(const char* base) const {
+        return next_run_path(path / base).filename().string();
+    }
+};
+
+} // namespace
+
+TEST_CASE("next_run_path numbers runs upwards and never returns an existing file") {
+    const TempLogDir dir;
+    CHECK(dir.next("log.csv") == "log.csv");
+    dir.touch("log.csv");
+    CHECK(dir.next("log.csv") == "log_2.csv");
+    dir.touch("log_2.csv");
+    CHECK(dir.next("log.csv") == "log_3.csv");
+    dir.touch("log_10.csv");
+    CHECK(dir.next("log.csv") == "log_11.csv"); // continues after the highest, not in the gap
+    for (const char* other : {"log_12.txt", "log_abc.csv", "log_013.csv", "log_99_2.csv", "mylog_50.csv", "log_.csv", "log_-20.csv"}) {
+        dir.touch(other);
+    }
+    CHECK(dir.next("log.csv") == "log_11.csv");
+    dir.touch("LOG_11.CSV"); // the same name to Windows
+    CHECK(dir.next("log.csv") == "log_12.csv");
+    CHECK(dir.next("log_2.csv") == "log_2_2.csv"); // the given name is taken as it is
+    CHECK(dir.next("golf 2026.csv") == "golf 2026.csv");
+    CHECK(next_run_path(dir.path / "missing" / "log.csv").filename() == "log.csv");
+}
+
+TEST_CASE("ECUxPlot columns get the names and units ECUxPlot uses") {
+    const auto col = [](const char* name, const char* unit) { return to_ecux_column(CsvColumn{1U, 1U, name, unit}); };
+    CHECK(col("Engine Speed (G28)", "/min") == EcuxColumn{"Engine_Speed_G28_min", "rpm", "RPM"});
+    CHECK(col("Boost Pressure (actual)", "mbar") == EcuxColumn{"Boost_Pressure_actual_mbar", "mbar", "BoostPressureActual"});
+    CHECK(col("Boost Pressure (specified)", "") == EcuxColumn{"Boost_Pressure_specified", "", "BoostPressureDesired"});
+    CHECK(col("Lambda Control Bank 1 (actual)", "") == EcuxColumn{"Lambda_Control_Bank_1_actual", "lambda", "AirFuelRatioCurrent"});
+    CHECK(col("Coolant Temperature (G62)", "\xC2\xB0" "C") == EcuxColumn{"Coolant_Temperature_G62_C", "degC", "CoolantTemperature"});
+    CHECK(col("Misfire counter, cyl. 1", "") == EcuxColumn{"Misfire_counter_cyl_1", "", "MisfireCounterCyl1"});
+
+    CHECK(to_ecux_number(" -3.0 ") == "-3.0");
+    CHECK(to_ecux_number("No Torq Red") == "0");
+    CHECK(to_ecux_number("Torq. Reduc.") == "1");
+    for (const char* text : {"", " ", "Enabled", "TNF 001 002", "-", ".", "1.2.3", "1e5x"}) {
+        CHECK(to_ecux_number(text).empty());
+    }
+}
+
+TEST_CASE("ECUxPlot log: numbers only, no empty columns or repeated names, and it needs engine speed") {
+    const TempLogDir dir;
+    const auto path = dir.path / "pull.csv";
+    const std::vector<CsvColumn> cols = {
+        {2U, 1U, "Cruise Status", ""},
+        {1U, 1U, "Engine Speed (G28)", "/min"},
+        {1U, 2U, "Coolant Temperature (G62)", "\xC2\xB0" "C"},
+        {3U, 1U, "Engine Speed (G28)", "/min"},
+        {4U, 1U, "Transmission Status", ""},
+        {5U, 1U, "Cam Adjustment", "spec."},
+        {5U, 2U, "Cam Adjustment", "act."},
+    };
+    auto opened = DiagnosticCsvWriter::open(path, cols, CsvFormat::EcuxPlot);
+    REQUIRE(opened.ok());
+    auto writer = std::move(opened).value();
+    const auto row = [&](double t, std::vector<std::string> cells) { REQUIRE(writer.write_row(t, cells).ok()); };
+    row(0.0, {"Enabled", "760", "83.0", "761", "No Torq Red", "1.0", "2.0"});
+    row(0.05, {"Enabled", "", "83.0", "761", "No Torq Red", "1.0", "2.0"}); // no engine speed: not usable
+    row(0.1, {"Enabled", "6200", "", "6201", "Torq. Reduc.", "1.5", "2.5"});
+    CHECK(writer.rows_written() == 2U);
+
+    // Before the end the file is already complete, only with the empty column still in it.
+    REQUIRE(writer.flush().ok());
+    CHECK(read_all(path).find("CruiseStatus") != std::string::npos);
+
+    REQUIRE(writer.finish().ok());
+    CHECK(read_all(path) ==
+          "MED9.1 Flasher log for ECUxPlot (ME7-Logger layout)\n"
+          "Log file: pull.csv\n"
+          "\n"
+          "TimeStamp,Engine_Speed_G28_min,Coolant_Temperature_G62_C,Engine_Speed_G28_min,Transmission_Status,"
+          "Cam_Adjustment_spec,Cam_Adjustment_act\n"
+          "sec.ms,rpm,degC,rpm,,spec.,act.\n"
+          "TIME,RPM,CoolantTemperature,EngineSpeedG28Min,TorqueReductionActive,CamAdjustment,CamAdjustmentAct\n"
+          "0.000,760,83.0,761,0,1.0,2.0\n"
+          "0.100,6200,,6201,1,1.5,2.5\n");
+    CHECK_FALSE(std::filesystem::exists(dir.path / "pull.csv.tmp"));
+
+    const std::vector<CsvColumn> no_rpm = {{1U, 2U, "Coolant Temperature (G62)", ""}};
+    const auto refused = DiagnosticCsvWriter::open(dir.path / "none.csv", no_rpm, CsvFormat::EcuxPlot);
+    REQUIRE_FALSE(refused.ok());
+    CHECK(refused.error().message.find("Engine Speed") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(dir.path / "none.csv"));
 }

@@ -10,11 +10,14 @@
 #include "transport.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace med9::engine_private {
@@ -55,6 +58,19 @@ void capture_frame_record(const flash::FrameRecord& rec) noexcept;
     std::span<const diag::MeasuringGroup> sample,
     std::span<const MeasuringRow> prev_rows,
     const diag::DiagCatalog* catalog);
+
+// Range of each numeric field over the last kRecentSec; the latest value always counts.
+class RecentRange {
+public:
+    static constexpr double kRecentSec = 0.25;
+
+    void update(std::span<const diag::MeasuringGroup> sample, double now_sec);
+    void apply(std::span<MeasuringRow> rows) const;
+
+private:
+    using Key = std::pair<std::uint8_t, std::uint8_t>; // group, field (1..4)
+    std::map<Key, std::deque<std::pair<double, double>>> history_; // time, value
+};
 
 [[nodiscard]] std::vector<MeasuringRow> build_measuring_rows(
     std::span<const diag::MeasuringGroup> sample,
