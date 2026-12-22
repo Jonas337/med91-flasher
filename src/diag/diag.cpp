@@ -2,6 +2,7 @@
 
 #include "protocol.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <string_view>
@@ -19,6 +20,7 @@ constexpr std::array<std::string_view, 4> kRequiredCatalogFiles = {
 };
 
 constexpr double kPendingPollStepSec = 0.01;
+constexpr double kMemoryDefineDeadlineSec = 1.0;
 
 class FastPollScope {
 public:
@@ -434,6 +436,126 @@ Result<std::vector<MeasuringGroup>> DiagSession::read_measuring_blocks(
         }
     }
 
+    return out;
+}
+
+Done DiagSession::define_memory_lists(const MemoryPlan& plan) {
+    memory_generation_.reset();
+    for (const MemoryList& list : plan.lists) {
+        // The ECU accepts a definition only for an empty list.
+        for (const Bytes& msg : {memory_clear_request(list.id), memory_define_request(list)}) {
+            auto reply = exchange_detailed(msg, std::uint8_t{0x6CU}, "RAM list", kMemoryDefineDeadlineSec);
+            if (!reply.result.ok()) {
+                if (reply.is_nrc) {
+                    return Error::invalid_input(
+                        "The ECU refused to read RAM (" + reply.result.error().message + "). Use measuring blocks instead.");
+                }
+                return std::move(reply.result).error();
+            }
+        }
+    }
+    memory_generation_ = channel_generation_;
+    return ok();
+}
+
+DiagSession::DetailedExchange DiagSession::read_memory_list(const MemoryPlan& plan, const MemoryList& list) {
+    if (memory_generation_ != std::optional<std::uint32_t>{channel_generation_}) {
+        const Done defined = define_memory_lists(plan);
+        if (!defined.ok()) {
+            return {defined.error(), false, std::nullopt};
+        }
+    }
+    const auto matches = [&](std::span<const std::uint8_t> reply) {
+        const auto id = proto::read_u8(reply, 1U);
+        return id.ok() && id.value() == list.id && reply.size() == 2U + list.bytes;
+    };
+    auto reply = exchange_detailed(measuring_request(list.id), std::uint8_t{0x61U}, "RAM", kMeasureDeadlineSec);
+    if (reply.result.ok() && !matches(reply.result.value())) {
+        // An answer to an earlier request; the right one follows.
+        Bytes next = proto::strip_kwp_header(tx_.recv());
+        const auto sid = proto::read_u8(next, 0U);
+        if (!sid.ok() || sid.value() != 0x61U || !matches(next)) {
+            return {Error::link("RAM: unexpected reply [" + hex_bytes(next) + "]"), false, std::nullopt};
+        }
+        reply.result = std::move(next);
+    }
+    return reply;
+}
+
+Done DiagSession::check_memory_table(const MemoryTable& table) {
+    MemoryPlan plan;
+    MemoryList list;
+    list.id = kFirstMemoryList;
+    list.bytes = table.check_text.size();
+    list.segments.push_back(MemorySegment{table.check_address, static_cast<std::uint8_t>(list.bytes)});
+    plan.lists.push_back(list);
+
+    forget_memory_lists();
+    auto reply = read_memory_list(plan, list);
+    forget_memory_lists();
+    if (!reply.result.ok()) {
+        return std::move(reply.result).error();
+    }
+    const std::span<const std::uint8_t> data = std::span<const std::uint8_t>{reply.result.value()}.subspan(2U);
+    const bool same = std::equal(
+        data.begin(), data.end(), table.check_text.begin(), table.check_text.end(),
+        [](std::uint8_t a, char b) { return a == static_cast<std::uint8_t>(b); });
+    if (!same) {
+        return Error::invalid_input(
+            "This ECU does not run software " + table.software +
+            ", so its RAM addresses are not known. Use measuring blocks instead.");
+    }
+    return ok();
+}
+
+Result<std::vector<MeasuringGroup>> DiagSession::read_memory(const MemoryPlan& plan) {
+    const FastPollScope fast_poll(tx_);
+    MED9_TRY_DONE(reapply_fast_timing_if_stale());
+
+    // Not worth a second try. InvalidInput: the ECU refused the definition.
+    const auto is_final = [](ErrorKind kind) {
+        return kind == ErrorKind::Aborted || kind == ErrorKind::DeviceOpen || kind == ErrorKind::InvalidInput;
+    };
+
+    std::vector<MeasuringGroup> out;
+    out.reserve(plan.lists.size());
+    bool recovered = false;
+    for (const MemoryList& list : plan.lists) {
+        auto reply = read_memory_list(plan, list);
+        if (!reply.result.ok() && !recovered) {
+            if (is_final(reply.result.error().kind)) {
+                return std::move(reply.result).error();
+            }
+            recovered = true;
+            if (reply.is_nrc) {
+                forget_memory_lists(); // The channel is fine, but the ECU no longer has the list.
+            } else {
+                const Done rec = reconnect("RAM");
+                if (!rec.ok()) {
+                    if (rec.error().kind == ErrorKind::DeviceOpen || rec.error().kind == ErrorKind::Aborted) {
+                        return rec.error();
+                    }
+                    break;
+                }
+                MED9_TRY_DONE(reapply_fast_timing_if_stale());
+            }
+            reply = read_memory_list(plan, list);
+        }
+        if (!reply.result.ok()) {
+            if (reply.is_nrc || is_final(reply.result.error().kind)) {
+                return std::move(reply.result).error();
+            }
+            break;
+        }
+        const std::span<const std::uint8_t> data = std::span<const std::uint8_t>{reply.result.value()}.subspan(2U);
+        MeasuringGroup group;
+        group.group = list.id;
+        group.fields.reserve(list.values.size());
+        for (const MemoryList::Value& value : list.values) {
+            group.fields.push_back(decode_memory(value.variable, data.subspan(value.offset, value.variable.bytes)));
+        }
+        out.push_back(std::move(group));
+    }
     return out;
 }
 

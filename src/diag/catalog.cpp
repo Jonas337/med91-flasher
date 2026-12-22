@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <limits>
 #include <memory>
 #include <set>
+#include <system_error>
 
 namespace med9::diag {
 
@@ -195,6 +197,113 @@ load_measuring_file(const std::filesystem::path& path) {
     return std::make_pair(std::move(labels), std::move(sorted_groups));
 }
 
+constexpr std::size_t kMaxMemoryVariables = 255U;
+
+[[nodiscard]] std::optional<std::string> string_member(const nlohmann::json& obj, const char* key) {
+    const auto it = obj.find(key);
+    return it != obj.end() && it->is_string() ? std::optional<std::string>{it->get<std::string>()} : std::nullopt;
+}
+
+[[nodiscard]] std::optional<double> number_member(const nlohmann::json& obj, const char* key) {
+    const auto it = obj.find(key);
+    return it != obj.end() && it->is_number() ? std::optional<double>{it->get<double>()} : std::nullopt;
+}
+
+// "0x7F1000"; three bytes are all that fits a request.
+[[nodiscard]] std::optional<std::uint32_t> address_member(const nlohmann::json& obj) {
+    const std::string text = string_member(obj, "address").value_or(std::string{});
+    std::uint32_t out = 0U;
+    const char* const end = text.data() + text.size();
+    if (text.size() < 3U || text.size() > 8U || text.compare(0U, 2U, "0x") != 0) {
+        return std::nullopt;
+    }
+    const auto parsed = std::from_chars(text.data() + 2, end, out, 16);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional<std::uint32_t>{out} : std::nullopt;
+}
+
+[[nodiscard]] std::optional<MemoryVariable> parse_memory_variable(const nlohmann::json& obj) {
+    if (!obj.is_object()) {
+        return std::nullopt;
+    }
+    const auto name = string_member(obj, "name");
+    const auto address = address_member(obj);
+    const auto bytes = number_member(obj, "bytes");
+    const auto scale = number_member(obj, "scale");
+    const auto decimals = number_member(obj, "decimals").value_or(0.0);
+    const auto invalid = number_member(obj, "invalid");
+    if (!name.has_value() || name->empty() || !address.has_value() || !bytes.has_value() || !scale.has_value() ||
+        (*bytes != 1.0 && *bytes != 2.0 && *bytes != 4.0) || !(decimals >= 0.0 && decimals <= 6.0) ||
+        (invalid.has_value() && !(*invalid >= 0.0 && *invalid <= 4294967295.0))) {
+        return std::nullopt;
+    }
+    MemoryVariable out;
+    out.name = *name;
+    out.symbol = string_member(obj, "symbol").value_or(std::string{});
+    out.address = *address;
+    out.bytes = static_cast<std::uint8_t>(*bytes);
+    const auto is_signed = obj.find("signed");
+    out.is_signed = is_signed != obj.end() && is_signed->is_boolean() && is_signed->get<bool>();
+    out.scale = *scale;
+    out.offset = number_member(obj, "offset").value_or(0.0);
+    out.unit = string_member(obj, "unit").value_or(std::string{});
+    out.decimals = static_cast<std::uint8_t>(decimals);
+    if (invalid.has_value()) {
+        out.invalid = static_cast<std::uint32_t>(*invalid);
+    }
+    return out;
+}
+
+[[nodiscard]] Result<MemoryTable> parse_memory_table(const nlohmann::json& obj) {
+    const auto check = obj.is_object() ? obj.find("check") : obj.end();
+    const auto parts = obj.is_object() ? obj.find("part_numbers") : obj.end();
+    const auto variables = obj.is_object() ? obj.find("variables") : obj.end();
+    if (check == obj.end() || !check->is_object() || parts == obj.end() || !parts->is_array() ||
+        variables == obj.end() || !variables->is_array() || variables->size() > kMaxMemoryVariables) {
+        return Error::invalid_input("a table needs \"software\", \"part_numbers\", \"check\", and \"variables\"");
+    }
+    MemoryTable out;
+    out.software = string_member(obj, "software").value_or(std::string{});
+    out.check_text = string_member(*check, "text").value_or(std::string{});
+    const auto check_address = address_member(*check);
+    if (out.software.empty() || !check_address.has_value() || out.check_text.empty() || out.check_text.size() > 32U) {
+        return Error::invalid_input("a table needs its software number, and a check with address and text");
+    }
+    out.check_address = *check_address;
+    for (const nlohmann::json& part : *parts) {
+        if (part.is_string()) {
+            out.part_numbers.push_back(normalize_part_number(part.get<std::string>()));
+        }
+    }
+    for (std::size_t i = 0U; i < variables->size(); ++i) {
+        auto variable = parse_memory_variable(variables->at(i));
+        if (!variable.has_value()) {
+            return Error::invalid_input("variable " + std::to_string(i + 1U) + " is not complete");
+        }
+        if (out.find(variable->name) != nullptr) {
+            return Error::invalid_input("\"" + variable->name + "\" is listed twice");
+        }
+        out.variables.push_back(std::move(*variable));
+    }
+    return out;
+}
+
+[[nodiscard]] Result<std::vector<MemoryTable>> load_memory_file(const std::filesystem::path& path) {
+    MED9_TRY(doc, parse_json_file(path));
+    const auto tables = doc.is_object() ? doc.find("tables") : doc.end();
+    if (tables == doc.end() || !tables->is_array()) {
+        return Error::invalid_input("Expected \"tables\" in " + path.filename().string());
+    }
+    std::vector<MemoryTable> out;
+    for (const nlohmann::json& table : *tables) {
+        auto parsed = parse_memory_table(table);
+        if (!parsed.ok()) {
+            return Error::invalid_input(path.filename().string() + ": " + parsed.error().message);
+        }
+        out.push_back(std::move(parsed).value());
+    }
+    return out;
+}
+
 } // namespace
 
 std::string_view engine_family_name(EngineFamily family) noexcept {
@@ -283,6 +392,17 @@ Result<DiagCatalog> DiagCatalog::load(const std::filesystem::path& data_dir) {
         }
     }
 
+    // 5. memory_variables.json: an extra, so a problem with it does not cost the labels above.
+    std::error_code ec;
+    if (std::filesystem::exists(data_dir / "memory_variables.json", ec)) {
+        auto loaded = load_memory_file(data_dir / "memory_variables.json");
+        if (loaded.ok()) {
+            catalog.memory_tables_ = std::move(loaded).value();
+        } else {
+            catalog.memory_error_ = loaded.error().message;
+        }
+    }
+
     return catalog;
 }
 
@@ -294,6 +414,15 @@ const DiagCatalog::FamilyTable& DiagCatalog::table_for(EngineFamily family) cons
             return cdl_;
     }
     return cdl_;
+}
+
+const MemoryTable* DiagCatalog::memory_table(std::string_view part_number, std::string_view software) const noexcept {
+    const auto it = std::find_if(memory_tables_.begin(), memory_tables_.end(), [&](const MemoryTable& t) {
+        return (!software.empty() && t.software == software) ||
+            (!part_number.empty() &&
+             std::find(t.part_numbers.begin(), t.part_numbers.end(), part_number) != t.part_numbers.end());
+    });
+    return it == memory_tables_.end() ? nullptr : &*it;
 }
 
 std::optional<EngineFamily> DiagCatalog::engine_family(std::string_view part_number) const {

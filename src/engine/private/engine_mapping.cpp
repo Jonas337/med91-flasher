@@ -524,6 +524,54 @@ std::vector<MeasuringItem> map_available_measurements(
     return out;
 }
 
+std::vector<MeasuringItem> map_available_memory(const diag::MemoryTable& table) {
+    std::vector<MeasuringItem> out;
+    out.reserve(table.variables.size());
+    for (const diag::MemoryVariable& v : table.variables) {
+        MeasuringItem item;
+        item.field = static_cast<std::uint8_t>(out.size() + 1U);
+        item.name = v.name;
+        item.unit = v.unit;
+        item.spec = v.symbol;
+        out.push_back(std::move(item));
+    }
+    std::sort(out.begin(), out.end(), [](const MeasuringItem& a, const MeasuringItem& b) { return a.name < b.name; });
+    return out;
+}
+
+std::string describe_missing_memory_table(const diag::DiagCatalog& catalog, bool identified) {
+    if (!catalog.memory_error().empty()) {
+        return "The RAM addresses could not be loaded: " + catalog.memory_error();
+    }
+    if (catalog.memory_tables().empty()) {
+        return "RAM reading needs the ECU's addresses in data/memory_variables.json, which is not there.";
+    }
+    std::string known;
+    for (const diag::MemoryTable& table : catalog.memory_tables()) {
+        for (const std::string& part : table.part_numbers) {
+            known += (known.empty() ? "" : ", ") + part;
+        }
+        known += " (software " + table.software + ")";
+    }
+    return (identified ? "The RAM addresses of this ECU are not known. " : "Identify the ECU first. ") +
+        ("Known: " + known + ".");
+}
+
+Result<diag::MemoryPlan> plan_memory_items(
+    const diag::MemoryTable& table,
+    std::span<const MeasuringItem> items) {
+    std::vector<diag::MemoryVariable> variables;
+    variables.reserve(items.size());
+    for (const MeasuringItem& item : items) {
+        const diag::MemoryVariable* v = table.find(item.name);
+        if (v == nullptr) {
+            return Error::invalid_input("The RAM address of \"" + item.name + "\" is not known for this ECU.");
+        }
+        variables.push_back(*v);
+    }
+    return diag::plan_memory(variables);
+}
+
 std::vector<std::uint8_t> derive_poll_groups(const CmdStartMeasuring& cmd) {
     std::vector<std::uint8_t> groups;
     const auto add_group = [&](std::uint8_t group) {
@@ -600,10 +648,12 @@ void RecentRange::update(std::span<const diag::MeasuringGroup> sample, double no
     for (const auto& mg : sample) {
         for (std::size_t idx = 0U; idx < mg.fields.size(); ++idx) {
             const double value = mg.fields.at(idx).value;
+            const Key key{mg.group, static_cast<std::uint8_t>(idx + 1U)};
             if (!std::isfinite(value)) {
+                history_.erase(key); // The ECU has no number any more, so an old one must not alarm.
                 continue;
             }
-            auto& history = history_[{mg.group, static_cast<std::uint8_t>(idx + 1U)}];
+            auto& history = history_[key];
             history.emplace_back(now_sec, value);
             while (history.front().first < now_sec - kRecentSec) {
                 history.pop_front();

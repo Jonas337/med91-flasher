@@ -32,6 +32,7 @@ constexpr qint64 kFlashHalfPeriodMs = 250;
 constexpr qint64 kRecordPendingMaxMs = 5000;
 
 const QString kPresetKey = QStringLiteral("live/preset");
+const QString kSourceKey = QStringLiteral("live/source");
 const QString kLogDirKey = QStringLiteral("live/log_dir");
 const QString kFormatKey = QStringLiteral("live/log_format");
 
@@ -311,6 +312,10 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
       panes_layout_(&panes_bar_),
       left_pane_(&panes_bar_),
       left_layout_(&left_pane_),
+      source_bar_(&left_pane_),
+      source_layout_(&source_bar_),
+      blocks_source_btn_(QStringLiteral("Measuring Blocks"), &source_bar_),
+      memory_source_btn_(QStringLiteral("RAM"), &source_bar_),
       available_header_(QStringLiteral("Available \u2014 double-click to watch"), &left_pane_),
       available_list_(&left_pane_),
       right_pane_(&panes_bar_),
@@ -403,6 +408,18 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     available_list_.setUniformItemSizes(true);
     available_list_.setSelectionMode(QAbstractItemView::SingleSelection);
     available_list_.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    source_layout_.setContentsMargins(0, 0, 0, 0);
+    source_layout_.setSpacing(0);
+    for (QPushButton* btn : {&blocks_source_btn_, &memory_source_btn_}) {
+        btn->setCheckable(true);
+        btn->setStyleSheet(QStringLiteral("QPushButton:checked { font-weight: 600; color: white; background-color: #2F6FB0; }"));
+        source_layout_.addWidget(btn, 1);
+    }
+    blocks_source_btn_.setToolTip(QStringLiteral("Read the ECU's measuring blocks. Works with every ECU."));
+    memory_source_btn_.setToolTip(QStringLiteral(
+        "Read values straight from the ECU's memory: many values with one request, in finer steps.\n"
+        "Only for ECU software whose addresses are known."));
+    left_layout_.addWidget(&source_bar_);
     left_layout_.addWidget(&available_header_);
     left_layout_.addWidget(&available_list_, 1);
 
@@ -504,6 +521,10 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     QObject::connect(&format_combo_, &QComboBox::activated, this, [](int index) {
         open_settings().setValue(kFormatKey, index);
     });
+    QObject::connect(&blocks_source_btn_, &QPushButton::clicked, this, [this] {
+        on_source_clicked(LiveSource::MeasuringBlocks);
+    });
+    QObject::connect(&memory_source_btn_, &QPushButton::clicked, this, [this] { on_source_clicked(LiveSource::Memory); });
     QObject::connect(&preset_combo_, &QComboBox::activated, this, [this](int index) { on_preset_chosen(index); });
     QObject::connect(&preset_save_btn_, &QPushButton::clicked, this, [this] { on_save_preset(); });
     QObject::connect(&preset_save_as_btn_, &QPushButton::clicked, this, [this] { on_save_preset_as(); });
@@ -531,7 +552,69 @@ MeasuringDialog::MeasuringDialog(Engine& engine, QWidget* parent)
     if (!problem.isEmpty()) {
         show_notice(problem.toStdString(), Tone::Warning);
     }
+    use_source(settings.value(kSourceKey).toString() == QStringLiteral("ram") ? LiveSource::Memory : LiveSource::MeasuringBlocks);
     apply_preset(settings.value(kPresetKey).toString().toStdString());
+}
+
+const std::vector<MeasuringItem>& MeasuringDialog::available_items() const noexcept {
+    return source_ == LiveSource::Memory ? memory_available_ : all_available_;
+}
+
+void MeasuringDialog::show_source() {
+    const bool memory = source_ == LiveSource::Memory;
+    blocks_source_btn_.setChecked(!memory);
+    memory_source_btn_.setChecked(memory);
+    blocks_title_label_.setText(memory ? QStringLiteral("RAM Requests:") : QStringLiteral("Measuring Blocks:"));
+    refresh_available_list();
+}
+
+void MeasuringDialog::use_source(LiveSource source) {
+    if (source != source_) {
+        SavedList leaving{std::move(watched_items_), std::move(active_preset_), preset_modified_};
+        source_ = source;
+        watched_items_ = std::move(other_list_.items);
+        active_preset_ = std::move(other_list_.preset);
+        preset_modified_ = other_list_.modified;
+        other_list_ = std::move(leaving);
+        open_settings().setValue(
+            kSourceKey, source_ == LiveSource::Memory ? QStringLiteral("ram") : QStringLiteral("blocks"));
+    }
+    show_source();
+}
+
+void MeasuringDialog::restart_with_new_list(bool restart) {
+    if (is_measuring_ || start_pending_) {
+        // The ECU is polled for a fixed list, so changing it means a quick stop and start.
+        const bool was_live = !stop_pending_;
+        stop_measuring_if_active();
+        restart_after_stop_ = was_live && restart;
+    }
+}
+
+void MeasuringDialog::on_source_clicked(LiveSource source) {
+    if (source == source_ || recording_) {
+        show_source();
+        return;
+    }
+    use_source(source);
+    std::string carried;
+    if (watched_items_.empty() && !other_list_.items.empty() && !available_items().empty()) {
+        // First visit: start with the same measurements and limits.
+        ResolvedPreset same = resolve_preset(Preset{{}, other_list_.items, source_}, available_items());
+        carried = "Took over " + std::to_string(same.items.size()) + " of " +
+            std::to_string(other_list_.items.size()) + " measurements with their limits.";
+        watched_items_ = std::move(same.items);
+        preset_modified_ = false;
+    }
+    restart_with_new_list(!watched_items_.empty());
+    watch_items_changed(preset_modified_);
+    remap_watched_for_catalog(); // The ECU may have been identified since this list was left.
+    open_settings().setValue(kPresetKey, to_qstring(active_preset_));
+    if (source_ == LiveSource::Memory && memory_available_.empty()) {
+        show_notice(memory_note_.empty() ? std::string{"No RAM addresses are known for this ECU."} : memory_note_, Tone::Warning);
+    } else if (!carried.empty()) {
+        show_notice(std::move(carried), Tone::Neutral);
+    }
 }
 
 void MeasuringDialog::show_notice(std::string text, Tone tone) {
@@ -617,10 +700,15 @@ void MeasuringDialog::apply_snapshot(const Snapshot& snap) {
     last_has_identity_ = snap.has_identity;
     last_error_ = snap.last_error;
 
-    if (!items_equal(all_available_, snap.available_measurements)) {
+    memory_note_ = snap.memory_note;
+    const bool blocks_changed = !items_equal(all_available_, snap.available_measurements);
+    const bool memory_changed = !items_equal(memory_available_, snap.available_memory);
+    if (blocks_changed || memory_changed) {
         all_available_ = snap.available_measurements;
+        memory_available_ = snap.available_memory;
         refresh_available_list();
-        if (!is_measuring_ && !start_pending_) {
+        const bool list_changed = source_ == LiveSource::Memory ? memory_changed : blocks_changed;
+        if (list_changed && !is_measuring_ && !start_pending_) {
             remap_watched_for_catalog();
         }
     }
@@ -729,11 +817,11 @@ void MeasuringDialog::stop_measuring_if_active() {
 
 void MeasuringDialog::refresh_available_list() {
     const std::string query = search_edit_.text().toStdString();
-    available_model_.set_items(filter_measurements(all_available_, query));
+    available_model_.set_items(filter_measurements(available_items(), query));
 }
 
 void MeasuringDialog::remap_watched_for_catalog() {
-    if (all_available_.empty()) {
+    if (available_items().empty()) {
         return;
     }
     if (!active_preset_.empty() && !preset_modified_) {
@@ -741,7 +829,7 @@ void MeasuringDialog::remap_watched_for_catalog() {
         return;
     }
     // A list put together by hand: move each measurement to its place on this ECU.
-    ResolvedPreset resolved = resolve_preset(Preset{{}, watched_items_}, all_available_);
+    ResolvedPreset resolved = resolve_preset(Preset{{}, watched_items_, source_}, available_items());
     if (!resolved.missing.empty()) {
         show_notice("Not available on this ECU: " + join_names(resolved.missing), Tone::Warning);
     }
@@ -900,6 +988,7 @@ void MeasuringDialog::start_live_data(bool record) {
     apply_styled_label(status_label_, {"Starting live data...", Tone::Neutral});
 
     CmdStartMeasuring cmd;
+    cmd.source = source_;
     cmd.fast_timing = turbo_check_.isChecked();
     for (const WatchItem& w : watched_items_) {
         cmd.items.push_back(w.item);
@@ -929,6 +1018,23 @@ void MeasuringDialog::show_rows_for_items() {
 }
 
 void MeasuringDialog::show_block_count() {
+    if (source_ == LiveSource::Memory) {
+        std::vector<MeasuringItem> items;
+        items.reserve(watched_items_.size());
+        for (const WatchItem& w : watched_items_) {
+            items.push_back(w.item);
+        }
+        const std::size_t requests = engine_.count_memory_requests(items);
+        blocks_value_label_.setText(
+            memory_available_.empty()            ? QStringLiteral("\u2014")
+                : !items.empty() && requests == 0U ? QStringLiteral("too many")
+                                                   : QString::number(requests));
+        blocks_card_.setToolTip(QStringLiteral(
+            "Requests for one sample of all %1 RAM values. One request reads up to 20 places in memory,\n"
+            "and neighbours count as one. Every further request slows the sample rate, like a\n"
+            "measuring block does.").arg(items.size()));
+        return;
+    }
     const std::vector<int> blocks = measuring_blocks(watched_items_);
     blocks_value_label_.setText(QString::number(blocks.size()));
     QString text = QStringLiteral(
@@ -961,7 +1067,10 @@ void MeasuringDialog::refresh_preset_combo() {
         const bool active = preset.name == active_preset_;
         const QString name = to_qstring(preset.name);
         // The item data stays the plain name.
-        preset_combo_.addItem(active && preset_modified_ ? name + QStringLiteral(" (changed)") : name, name);
+        preset_combo_.addItem(
+            name + (preset.source == LiveSource::Memory ? QStringLiteral(" \u2013 RAM") : QString()) +
+                (active && preset_modified_ ? QStringLiteral(" (changed)") : QString()),
+            name);
         if (active) {
             current = preset_combo_.count() - 1;
         }
@@ -969,43 +1078,77 @@ void MeasuringDialog::refresh_preset_combo() {
     preset_combo_.setCurrentIndex(current);
 }
 
-bool MeasuringDialog::settle_unsaved_changes() {
-    if (active_preset_.empty() || !preset_modified_) {
-        return true;
-    }
+MeasuringDialog::Answer MeasuringDialog::ask_about_changes(const std::string& preset) {
     QMessageBox box(this);
     box.setIcon(QMessageBox::Question);
     box.setWindowTitle(QStringLiteral("Preset Changed"));
-    box.setText(QStringLiteral("Save the changes to \"%1\"?").arg(to_qstring(active_preset_)));
+    box.setText(QStringLiteral("Save the changes to \"%1\"?").arg(to_qstring(preset)));
     box.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     const int answer = box.exec();
-    if (answer == QMessageBox::Save) {
-        return save_preset_as(active_preset_);
+    return answer == QMessageBox::Save ? Answer::Save : answer == QMessageBox::Discard ? Answer::Discard : Answer::Stay;
+}
+
+bool MeasuringDialog::settle_current_list() {
+    if (active_preset_.empty() || !preset_modified_) {
+        return true;
     }
-    return answer == QMessageBox::Discard;
+    switch (ask_about_changes(active_preset_)) {
+    case Answer::Save:
+        return save_preset_as(active_preset_);
+    case Answer::Discard:
+        apply_preset(active_preset_);
+        return true;
+    case Answer::Stay:
+        break;
+    }
+    return false;
+}
+
+bool MeasuringDialog::settle_unsaved_changes() {
+    if (!active_preset_.empty() && preset_modified_) {
+        const Answer answer = ask_about_changes(active_preset_);
+        if (answer == Answer::Stay || (answer == Answer::Save && !save_preset_as(active_preset_))) {
+            return false;
+        }
+    }
+    if (!other_list_.preset.empty() && other_list_.modified) {
+        const Answer answer = ask_about_changes(other_list_.preset);
+        if (answer == Answer::Stay) {
+            return false;
+        }
+        if (answer == Answer::Save) {
+            const LiveSource other =
+                source_ == LiveSource::Memory ? LiveSource::MeasuringBlocks : LiveSource::Memory;
+            const QString error = presets_.put(Preset{other_list_.preset, other_list_.items, other});
+            if (!error.isEmpty()) {
+                show_notice(error.toStdString(), Tone::Error);
+                return false;
+            }
+            other_list_.modified = false;
+        }
+    }
+    return true;
 }
 
 void MeasuringDialog::on_preset_chosen(int index) {
     const std::string name = preset_combo_.itemData(index).toString().toStdString();
-    if ((name == active_preset_ && !preset_modified_) || recording_ || !settle_unsaved_changes()) {
+    if ((name == active_preset_ && !preset_modified_) || recording_ || !settle_current_list()) {
         refresh_preset_combo();
         return;
     }
-    if (is_measuring_ || start_pending_) {
-        // The ECU is polled for a fixed list, so changing it means a quick stop and start.
-        const bool was_live = !stop_pending_;
-        stop_measuring_if_active();
-        restart_after_stop_ = was_live && !name.empty();
-    }
+    restart_with_new_list(!name.empty());
     apply_preset(name);
     open_settings().setValue(kPresetKey, to_qstring(active_preset_));
 }
 
 void MeasuringDialog::apply_preset(const std::string& name) {
     const Preset* preset = name.empty() ? nullptr : presets_.find(name);
+    if (preset != nullptr) {
+        use_source(preset->source);
+    }
     active_preset_ = preset != nullptr ? preset->name : std::string{};
     if (preset != nullptr) {
-        ResolvedPreset resolved = resolve_preset(*preset, all_available_);
+        ResolvedPreset resolved = resolve_preset(*preset, available_items());
         watched_items_ = std::move(resolved.items);
         if (!resolved.missing.empty()) {
             show_notice("Not available on this ECU: " + join_names(resolved.missing), Tone::Warning);
@@ -1017,7 +1160,7 @@ void MeasuringDialog::apply_preset(const std::string& name) {
 }
 
 bool MeasuringDialog::save_preset_as(std::string name) {
-    const QString error = presets_.put(Preset{name, watched_items_});
+    const QString error = presets_.put(Preset{name, watched_items_, source_});
     if (!error.isEmpty()) {
         show_notice(error.toStdString(), Tone::Error);
         return false;
@@ -1025,6 +1168,10 @@ bool MeasuringDialog::save_preset_as(std::string name) {
     const Preset* saved = presets_.find(name);
     active_preset_ = saved != nullptr ? saved->name : std::string{};
     preset_modified_ = false;
+    if (ascii_iequals(other_list_.preset, active_preset_)) {
+        other_list_.preset.clear(); // Its name now belongs to this list.
+        other_list_.modified = false;
+    }
     open_settings().setValue(kPresetKey, to_qstring(active_preset_));
     refresh_preset_combo();
     update_controls_state();
@@ -1178,6 +1325,7 @@ void MeasuringDialog::update_controls_state() {
     turbo_check_.setEnabled(!active);
 
     preset_combo_.setEnabled(!recording_ && !record_busy);
+    source_bar_.setEnabled(!recording_ && !record_busy);
     preset_save_btn_.setEnabled(!watched_items_.empty() && (preset_modified_ || active_preset_.empty()));
     preset_save_as_btn_.setEnabled(!watched_items_.empty());
     preset_delete_btn_.setEnabled(!active_preset_.empty());

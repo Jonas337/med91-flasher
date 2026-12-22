@@ -57,10 +57,31 @@ Builds that include the `openport2` library need no J2534 driver:
 - **Presets** store a list of measurements together with their limits. After changing either, press *Save*. Switch between presets at any time except during a recording; live data restarts by itself. A preset finds its measurements by name, so it also works on another engine code, and tells you what that ECU does not have.
 - **Limits** (double-click a row) turn a measurement yellow, then orange, then flashing red. Each measurement can have a lower bound, an upper bound, or both. The banner shows the worst one in large letters. Every sample counts, even a spike between two screen updates, and red stays on for two seconds.
 - **Measuring Blocks** counts the blocks the ECU is asked for. Each block is a request of its own, so two blocks halve the sample rate and three bring it down to a third. Up to four values from the same block cost nothing extra; point at the counter to see which blocks are active.
+- **RAM** (button above the list) reads values straight from the ECU's memory instead of its measuring blocks. One request returns up to 20 values, so a long list stays about as fast as a single measuring block, and the steps are finer (engine speed in 1 rpm instead of 40). The two sources keep their own lists, and every preset remembers its source. It includes values that the blocks do not show, such as component protection lambda, low fuel pressure target, and all rail pressure values. RAM addresses belong to one ECU software: so far 8P0907115P with software 1037389074 ([adding another](#ram-addresses)). The program checks that number in the ECU before it reads anything. Use measuring blocks for any other ECU.
 - **Record** starts a run and stops it again. With the name `log.csv` the runs become `log.csv`, `log_2.csv`, `log_3.csv`, and so on. Existing files are never overwritten.
 - **Format** chooses between the original CSV layout and one that opens directly in [ECUxPlot](https://github.com/nyetwurk/ECUxPlot). The ECUxPlot layout needs *Engine Speed (G28)* in the list and holds numbers only.
 
 Presets and settings are kept in `%LOCALAPPDATA%\MED9.1 Flasher` on Windows.
+
+### RAM addresses
+
+`data/memory_variables.json` lists the values for each known ECU software, with the addresses from its A2L file. To add another software, add a table to `tables`. The numbers below are made up:
+
+```json
+{"tables": [{
+  "software": "1037000000",
+  "part_numbers": ["1K0907115X"],
+  "check": {"address": "0x010000", "text": "1037000000"},
+  "variables": [
+    {"name": "Engine Speed (G28)", "symbol": "n_w", "address": "0x7F1000", "bytes": 2, "signed": false, "scale": 0.25, "offset": 0, "unit": "/min", "decimals": 0},
+    {"name": "Oil Temperature", "symbol": "t_oil", "address": "0x7F1002", "bytes": 1, "scale": 1, "offset": -60, "unit": "°C", "invalid": 255}
+  ]
+}]}
+```
+
+- `check` is a text in the ECU's program that only this software has at this address, such as its software number.
+- The value shown is `raw * scale + offset`. `invalid` is the raw value that means "no signal".
+- Use the measuring block names where the value is the same, so that ECUxPlot recognises the columns.
 
 ## Building from source
 

@@ -87,7 +87,7 @@ public:
     void open_and_sync(const Snapshot& snap);
     void apply_snapshot(const Snapshot& snap);
 
-    // Offers to save a changed preset. False = the user wants to stay.
+    // Offers to save changed presets, of both sources. False = the user wants to stay.
     [[nodiscard]] bool settle_unsaved_changes();
 
 protected:
@@ -115,10 +115,25 @@ private:
     void watch_items_changed(bool modified);
     void show_rows_for_items();
     void show_block_count();
+    void show_source();
+    void on_source_clicked(LiveSource source);
+    // Shows the list of the other source, and keeps the present one for when it comes back.
+    void use_source(LiveSource source);
+    // Live data goes on with the new list by itself.
+    void restart_with_new_list(bool restart);
+    [[nodiscard]] const std::vector<MeasuringItem>& available_items() const noexcept;
     void refresh_preset_combo();
     void on_preset_chosen(int index);
     void apply_preset(const std::string& name);
     bool save_preset_as(std::string name);
+    enum class Answer {
+        Save,
+        Discard,
+        Stay,
+    };
+    [[nodiscard]] Answer ask_about_changes(const std::string& preset);
+    // The same for the list on screen only; discarding brings the saved preset back.
+    [[nodiscard]] bool settle_current_list();
     void on_save_preset();
     void on_save_preset_as();
     void on_delete_preset();
@@ -157,7 +172,18 @@ private:
     std::string local_notice_;
     Tone local_notice_tone_ = Tone::Neutral;
 
+    // What the other source showed when it was left.
+    struct SavedList {
+        std::vector<WatchItem> items;
+        std::string preset;
+        bool modified = false;
+    };
+    LiveSource source_ = LiveSource::MeasuringBlocks;
+    SavedList other_list_;
+
     std::vector<MeasuringItem> all_available_;
+    std::vector<MeasuringItem> memory_available_;
+    std::string memory_note_;
     std::vector<WatchItem> watched_items_;
     std::vector<MeasuringRow> watched_rows_;
 
@@ -197,6 +223,10 @@ private:
     QHBoxLayout panes_layout_;
     QWidget left_pane_;
     QVBoxLayout left_layout_;
+    QWidget source_bar_;
+    QHBoxLayout source_layout_;
+    QPushButton blocks_source_btn_;
+    QPushButton memory_source_btn_;
     QLabel available_header_;
     QListView available_list_;
     QWidget right_pane_;

@@ -93,6 +93,7 @@ struct AlertBanner {
 struct Preset {
     std::string name;
     std::vector<WatchItem> items;
+    LiveSource source = LiveSource::MeasuringBlocks;
 };
 
 struct ResolvedPreset {

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -106,9 +107,16 @@ public:
     std::vector<std::uint8_t> measuring_nrc_groups;
     std::optional<Bytes> c4_result_reply;
 
+    // RAM by address, and the lists defined with 2C (first byte of each segment, size). Addresses
+    // below 2 MB read from `flash`.
+    std::map<std::uint32_t, std::uint8_t> ram;
+    std::map<std::uint8_t, std::vector<std::pair<std::uint32_t, std::uint8_t>>> memory_lists;
+    std::optional<std::uint8_t> memory_define_nrc;
+
 private:
     static Bytes nrc(std::uint8_t sid, std::uint8_t code);
     Bytes respond(std::span<const std::uint8_t> msg);
+    Bytes define_memory_list(std::span<const std::uint8_t> msg);
 
     bool sec_ = false;
     bool seed_requested_ = false;

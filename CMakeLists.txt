@@ -85,6 +85,7 @@ set(MED9_DATA_FILES
     "${CMAKE_SOURCE_DIR}/data/measuring_axx.json"
     "${CMAKE_SOURCE_DIR}/data/measuring_cdl.json"
     "${CMAKE_SOURCE_DIR}/data/fault_codes.json"
+    "${CMAKE_SOURCE_DIR}/data/memory_variables.json"
 )
 foreach(_data_file IN LISTS MED9_DATA_FILES)
     if(NOT EXISTS "${_data_file}")
@@ -134,6 +135,7 @@ add_library(med9read STATIC
     src/diag/diag.cpp
     src/diag/ecuxplot.cpp
     src/diag/measuring.cpp
+    src/diag/memory.cpp
 )
 target_include_directories(med9read
     PUBLIC
@@ -354,6 +356,7 @@ if(MED9_BUILD_TESTS)
         tests/flash_frame_bytes_tests.cpp
         tests/flash_cal_tests.cpp
         tests/measuring_tests.cpp
+        tests/memory_tests.cpp
         tests/catalog_tests.cpp
         tests/diag_session_tests.cpp
         tests/csv_tests.cpp

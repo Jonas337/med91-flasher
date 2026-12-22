@@ -51,6 +51,15 @@ void capture_frame_record(const flash::FrameRecord& rec) noexcept;
     const diag::DiagCatalog& catalog,
     diag::EngineFamily family);
 
+[[nodiscard]] std::vector<MeasuringItem> map_available_memory(const diag::MemoryTable& table);
+// What to tell the user when there is no table for the ECU.
+[[nodiscard]] std::string describe_missing_memory_table(const diag::DiagCatalog& catalog, bool identified);
+
+// Plans the requests for these RAM values, found by name.
+[[nodiscard]] Result<diag::MemoryPlan> plan_memory_items(
+    const diag::MemoryTable& table,
+    std::span<const MeasuringItem> items);
+
 [[nodiscard]] std::vector<std::uint8_t> derive_poll_groups(const CmdStartMeasuring& cmd);
 
 [[nodiscard]] std::vector<MeasuringRow> build_watched_measuring_rows(

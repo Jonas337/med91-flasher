@@ -21,15 +21,52 @@ namespace med9 {
 namespace {
 
 constexpr auto kMeasuringYieldInterval = std::chrono::milliseconds(10);
+constexpr auto kMemoryMinSampleTime = std::chrono::milliseconds(2);
 
 } // namespace
 
 void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
-    const std::vector<std::uint8_t> poll_groups = engine_private::derive_poll_groups(cmd);
+    const bool memory = cmd.source == LiveSource::Memory;
+    const std::vector<std::uint8_t> poll_groups =
+        memory ? std::vector<std::uint8_t>{} : engine_private::derive_poll_groups(cmd);
+
+    // From here on, RAM values are fields of the lists they are read with, just like the values of
+    // a measuring block. Only the published rows keep the numbers of the command.
+    std::vector<MeasuringItem> items = cmd.items;
+    const diag::MemoryTable* table = nullptr;
+    diag::MemoryPlan plan;
+    std::string plan_error;
+    if (memory) {
+        {
+            const std::lock_guard<std::mutex> lock(state_mutex);
+            table = memory_table;
+            plan_error = table == nullptr ? state.memory_note : std::string{};
+        }
+        if (table != nullptr) {
+            auto planned = engine_private::plan_memory_items(*table, items);
+            if (planned.ok()) {
+                plan = std::move(planned).value();
+                for (std::size_t i = 0U; i < items.size(); ++i) {
+                    items.at(i).group = plan.places.at(i).list;
+                    items.at(i).field = plan.places.at(i).field;
+                }
+            } else {
+                plan_error = planned.error().message;
+            }
+        }
+    }
+    const auto published = [&](std::vector<MeasuringRow> rows) {
+        for (std::size_t i = 0U; memory && i < rows.size(); ++i) {
+            rows.at(i).group = cmd.items.at(i).group;
+            rows.at(i).field = cmd.items.at(i).field;
+        }
+        return rows;
+    };
+
     std::vector<MeasuringRow> prev_rows;
-    if (!cmd.items.empty()) {
-        prev_rows.reserve(cmd.items.size());
-        for (const auto& item : cmd.items) {
+    if (!items.empty()) {
+        prev_rows.reserve(items.size());
+        for (const auto& item : items) {
             MeasuringRow row;
             row.group = item.group;
             row.field = item.field;
@@ -46,12 +83,12 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
             append_log_locked(LogLevel::Warning, "Cannot start measuring while a calibration write is staged.");
             return;
         }
-        if (poll_groups.empty()) {
+        if (!plan_error.empty() || (memory ? plan.lists.empty() : poll_groups.empty())) {
             state.activity = Activity::Idle;
             state.csv_recording_active = false;
             state.fast_timing_active = false;
             state.last_flash_verdict = FlashVerdict::None;
-            state.last_error = "Select at least one measurement before starting.";
+            state.last_error = plan_error.empty() ? "Select at least one measurement before starting." : plan_error;
             state.status_text = state.last_error;
             state.gates = engine_private::compute_gates(
                 state.activity, state.voltage, abort_pending.load(std::memory_order_acquire));
@@ -61,7 +98,7 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
         state.activity = Activity::Measuring;
         state.last_flash_verdict = FlashVerdict::None;
         state.last_error.clear();
-        state.measuring_rows = prev_rows;
+        state.measuring_rows = published(prev_rows);
         state.measuring_samples = 0U;
         state.fast_timing_active = false;
         state.csv_recording_active = false;
@@ -114,6 +151,20 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
         }
     }
 
+    if (memory) {
+        const Done checked = diag_session->check_memory_table(*table);
+        if (!checked.ok()) {
+            set_idle_error(
+                checked.error().message,
+                checked.error().kind == ErrorKind::Aborted ? LogLevel::Warning : LogLevel::Error);
+            return;
+        }
+        append_log(
+            LogLevel::Info,
+            "Reading " + std::to_string(items.size()) + " RAM values with " + std::to_string(plan.lists.size()) +
+                (plan.lists.size() == 1U ? " request" : " requests") + " per sample.");
+    }
+
     {
         const std::lock_guard<std::mutex> lock(state_mutex);
         state.fast_timing_active = fast_active;
@@ -163,10 +214,10 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
 
     const auto open_recording = [&](const std::vector<diag::MeasuringGroup>& sample) -> Done {
         std::vector<diag::CsvColumn> cols;
-        if (!cmd.items.empty()) {
+        if (!items.empty()) {
             std::vector<diag::CsvColumn> requested;
-            requested.reserve(cmd.items.size());
-            for (const auto& item : cmd.items) {
+            requested.reserve(items.size());
+            for (const auto& item : items) {
                 requested.push_back(diag::CsvColumn{item.group, item.field, item.name, item.unit});
             }
             cols = diag::resolve_csv_columns(requested, sample);
@@ -215,7 +266,9 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
     while (!stop_measuring &&
            !stop_requested.load(std::memory_order_acquire) &&
            !abort_requested.load(std::memory_order_acquire)) {
-        const auto sample_res = diag_session->read_measuring_blocks(poll_groups);
+        const auto sample_start = std::chrono::steady_clock::now();
+        const auto sample_res =
+            memory ? diag_session->read_memory(plan) : diag_session->read_measuring_blocks(poll_groups);
         if (!sample_res.ok()) {
             finish_recording();
             set_idle_error(
@@ -225,8 +278,8 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
         }
         const auto& sample = sample_res.value();
         std::vector<MeasuringRow> rows;
-        if (!cmd.items.empty()) {
-            rows = engine_private::build_watched_measuring_rows(cmd.items, sample, prev_rows, catalog_ptr());
+        if (!items.empty()) {
+            rows = engine_private::build_watched_measuring_rows(items, sample, prev_rows, catalog_ptr());
             prev_rows = rows;
         } else {
             rows = engine_private::build_measuring_rows(sample, catalog_ptr(), detected_family);
@@ -238,7 +291,7 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
 
         {
             const std::lock_guard<std::mutex> lock(state_mutex);
-            state.measuring_rows = std::move(rows);
+            state.measuring_rows = published(std::move(rows));
             if (!sample.empty()) {
                 ++state.measuring_samples;
             }
@@ -258,8 +311,13 @@ void Engine::Impl::handle_start_measuring(const CmdStartMeasuring& cmd) {
             break;
         }
 
+        // A RAM sample is one short request, so a pause would cost a good part of the rate. It is
+        // only needed when the answers come without any delay.
+        const auto pause = !memory ? kMeasuringYieldInterval
+            : std::chrono::steady_clock::now() - sample_start < kMemoryMinSampleTime ? kMemoryMinSampleTime
+                                                                                     : std::chrono::milliseconds(0);
         std::unique_lock<std::mutex> qlock(queue_mutex);
-        queue_cv.wait_for(qlock, kMeasuringYieldInterval, [this] {
+        queue_cv.wait_for(qlock, pause, [this] {
             return stop_requested.load(std::memory_order_acquire) ||
                    !queue.empty() ||
                    abort_requested.load(std::memory_order_acquire);

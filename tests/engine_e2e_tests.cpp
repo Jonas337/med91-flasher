@@ -1504,6 +1504,122 @@ TEST_CASE("Engine hot-plugs Link through Searching, DriverBlocked, Connected, Cm
     CHECK(!engine.snapshot().link.auto_selected);
 }
 
+TEST_CASE("Engine reads RAM values, records them in both formats, and refuses ECUs it does not know") {
+    TempDir dir(u8"med9_ram_runs");
+    const std::string base = path_to_utf8_str(dir.path / "ram.csv");
+    med9::EngineConfig config;
+    config.data_dir = path_to_utf8_str(dir.path / "data");
+    std::filesystem::copy(kDataDir, dir.path / "data");
+    std::ofstream(dir.path / "data" / "memory_variables.json", std::ios::binary) << R"json({"tables":[{
+        "software":"1037000000","part_numbers":["1K0907115J"],"check":{"address":"0x010000","text":"1037000000"},"variables":[
+        {"name":"Engine Speed (G28)","symbol":"n_w","address":"0x7F1000","bytes":2,"scale":0.25,"unit":"/min"},
+        {"name":"Oil Temperature","symbol":"t_oil","address":"0x801005","bytes":1,"scale":1,"offset":-60,"unit":"\u00b0C","invalid":255},
+        {"name":"Rail Pressure (actual)","symbol":"p_w","address":"0x7F2000","bytes":2,"scale":0.005,"unit":"bar","decimals":1},
+        {"name":"Timing Retardation Cylinder 1","symbol":"dw","address":"0x7F3000","bytes":1,"signed":true,"scale":0.75,"unit":"\u00b0KW","decimals":2}]}]})json";
+    const auto make_engine = [&config](const char* part, const char* software) {
+        const std::string part_text = part;
+        const std::string software_text = software;
+        return std::make_unique<med9::Engine>(
+            config,
+            [part_text, software_text]() -> std::unique_ptr<med9::Transport> {
+                auto ecu = std::make_unique<med9::test::FirmwareEcu>(
+                    med9::Bytes(part_text.begin(), part_text.end()), 1U, std::nullopt);
+                std::copy(software_text.begin(), software_text.end(), ecu->flash.begin() + 0x010000);
+                ecu->ram = {
+                    {0x7F1000U, 0x5DU}, {0x7F1001U, 0xC0U}, // Engine Speed 6000
+                    {0x801005U, 0x9BU},                     // Oil Temperature 95
+                    {0x7F2000U, 0x55U}, {0x7F2001U, 0xF0U}, // Rail Pressure 110.0
+                    {0x7F3000U, 0xFCU},                     // Timing Retardation Cylinder 1: -3
+                };
+                return ecu;
+            },
+            []() -> std::unique_ptr<med9::Clock> { return std::make_unique<med9::test::VirtualClock>(); });
+    };
+    const auto idle = [](const med9::Snapshot& s) { return s.activity == med9::Activity::Idle; };
+
+    auto engine = make_engine("1K0907115J      2.0l R4/4V TFSI", "1037000000");
+    CHECK(engine->snapshot().available_memory.empty());
+    CHECK(engine->snapshot().memory_note.find("Identify the ECU first") != std::string::npos);
+    engine->post(med9::CmdIdentify{});
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) { return s.has_identity; }));
+    REQUIRE(wait_until(*engine, idle));
+    const med9::Snapshot known = engine->snapshot();
+    CHECK(known.memory_note.empty());
+    REQUIRE(known.available_memory.size() == 4U);
+    CHECK(known.available_measurements.size() == 223U); // measuring blocks as before
+
+    med9::CmdStartMeasuring start;
+    start.source = med9::LiveSource::Memory;
+    for (const char* name : {"Oil Temperature", "Engine Speed (G28)", "Rail Pressure (actual)", "Timing Retardation Cylinder 1"}) {
+        const auto it = std::find_if(known.available_memory.begin(), known.available_memory.end(), [&](const med9::MeasuringItem& m) {
+            return m.name == name;
+        });
+        REQUIRE(it != known.available_memory.end());
+        start.items.push_back(*it);
+    }
+    CHECK(engine->count_memory_requests(start.items) == 1U);
+    CHECK(engine->count_memory_requests({}) == 0U);
+
+    start.csv_path = base;
+    start.csv_numbered = true;
+    engine->post(start);
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) { return s.csv_rows_written >= 2U; }));
+    engine->post(med9::CmdStartRecording{base, med9::LogFormat::EcuxPlot});
+    REQUIRE(wait_until(*engine, [&](const med9::Snapshot& s) {
+        return s.csv_file == path_to_utf8_str(dir.path / "ram_2.csv") && s.csv_rows_written >= 2U;
+    }));
+    const auto rows = engine->snapshot().measuring_rows;
+    REQUIRE(rows.size() == 4U);
+    for (std::size_t i = 0U; i < rows.size(); ++i) {
+        CHECK(rows[i].name == start.items[i].name);
+        CHECK(rows[i].group == start.items[i].group);
+        CHECK(rows[i].field == start.items[i].field);
+        CHECK(rows[i].has_number);
+    }
+    CHECK(rows[0].value_text == "95");
+    CHECK(rows[1].value_text == "6000");
+    CHECK(rows[2].value_text == "110.0");
+    CHECK(rows[2].unit == "bar");
+    CHECK(rows[3].value_text == "-3.00");
+    CHECK(rows[3].recent_min == -3.0);
+    engine->post(med9::CmdStopMeasuring{});
+    REQUIRE(wait_until(*engine, idle));
+
+    const std::string original = read_text_file(dir.path / "ram.csv");
+    CHECK(original.rfind(
+              "Time (s),Oil Temperature (\xC2\xB0" "C),Engine Speed (G28) (/min),Rail Pressure (actual) (bar),"
+              "Timing Retardation Cylinder 1 (\xC2\xB0KW)\r\n",
+              0U) == 0U);
+    CHECK(original.find(",95,6000,110.0,-3.00\r\n") != std::string::npos);
+    const std::string ecux = read_text_file(dir.path / "ram_2.csv");
+    CHECK(ecux.find("TIME,OilTemperature,RPM,RailPressureActual,IgnitionRetardCyl1") != std::string::npos);
+
+    // A value that is not in the table, and an ECU that is not.
+    start.items.front().name = "No Such Value";
+    engine->post(start);
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) {
+        return s.last_error.find("\"No Such Value\" is not known") != std::string::npos;
+    }));
+    engine = make_engine("1K0907115D      2.0l R4/4V TFSI", "1037111111");
+    engine->post(med9::CmdIdentify{});
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) { return s.has_identity; }));
+    CHECK(engine->snapshot().available_memory.empty());
+    CHECK(engine->snapshot().memory_note.find("not known. Known: 1K0907115J") != std::string::npos);
+
+    // The right part number with another program: nothing is streamed.
+    engine = make_engine("1K0907115J      2.0l R4/4V TFSI", "1037111111");
+    engine->post(med9::CmdIdentify{});
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) { return s.has_identity; }));
+    REQUIRE(wait_until(*engine, idle));
+    start.items = {known.available_memory.front()};
+    start.csv_path.clear();
+    engine->post(start);
+    REQUIRE(wait_until(*engine, [](const med9::Snapshot& s) {
+        return s.activity == med9::Activity::Idle && s.last_error.find("does not run software 1037000000") != std::string::npos;
+    }));
+    CHECK(engine->snapshot().measuring_samples == 0U);
+}
+
 TEST_CASE("Engine rejects invalid UTF-8 paths in prepare_cal and Measuring CSV without throwing") {
     auto ecu = std::make_shared<med9::test::FirmwareEcu>();
     ecu->voltage_mv = 12500U;

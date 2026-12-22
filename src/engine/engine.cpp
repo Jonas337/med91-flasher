@@ -51,6 +51,10 @@ Engine::Impl::Impl(EngineConfig cfg, TransportFactory tf, ClockFactory cf)
                 // ECU identification resolves the exact family (AXX vs CDL).
                 state.available_measurements =
                     engine_private::map_available_measurements(*catalog, diag::EngineFamily::Cdl);
+                state.memory_note = engine_private::describe_missing_memory_table(*catalog, false);
+                if (!catalog->memory_error().empty()) {
+                    append_log_locked(LogLevel::Warning, state.memory_note);
+                }
             } else {
                 append_log_locked(
                     LogLevel::Warning,
@@ -589,6 +593,15 @@ void Engine::abort() noexcept {
     impl_->abort_pending.store(true, std::memory_order_seq_cst);
     impl_->abort_requested.store(true, std::memory_order_seq_cst);
     impl_->queue_cv.notify_all();
+}
+
+std::size_t Engine::count_memory_requests(const std::vector<MeasuringItem>& items) const {
+    const std::lock_guard<std::mutex> lock(impl_->state_mutex);
+    if (impl_->memory_table == nullptr) {
+        return 0U;
+    }
+    const auto plan = engine_private::plan_memory_items(*impl_->memory_table, items);
+    return plan.ok() ? plan.value().lists.size() : 0U;
 }
 
 Snapshot Engine::snapshot() const {

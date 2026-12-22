@@ -109,9 +109,15 @@ enum class FlashVerdict {
     Aborted,
 };
 
+// Where live values come from.
+enum class LiveSource {
+    MeasuringBlocks,
+    Memory, // The ECU's RAM, for ECU software whose addresses are known.
+};
+
 struct MeasuringItem {
-    std::uint8_t group = 0;
-    std::uint8_t field = 0; // 1..4
+    std::uint8_t group = 0; // 0 = a RAM value; its name identifies it
+    std::uint8_t field = 0; // 1..4 (RAM: number in the list)
     std::string name;
     std::string unit;
     std::string spec;
@@ -186,6 +192,7 @@ struct CmdStartMeasuring {
     bool fast_timing = false;
     std::string csv_path; // Record from the first sample on; empty = live data only.
     std::vector<MeasuringItem> items;
+    LiveSource source = LiveSource::MeasuringBlocks; // Memory needs items, not groups.
     LogFormat csv_format = LogFormat::Original;
     // Record into the next free file of the series csv_path, _2, _3, ... instead of
     // overwriting csv_path.
@@ -239,6 +246,8 @@ struct Snapshot {
     FlashVerdict last_flash_verdict = FlashVerdict::None;
     std::string last_error;
     std::vector<MeasuringItem> available_measurements;
+    std::vector<MeasuringItem> available_memory; // RAM values; spec holds the ECU's own name.
+    std::string memory_note; // Why available_memory is empty.
     std::vector<MeasuringRow> measuring_rows;
     std::uint64_t measuring_samples = 0;
     bool fast_timing_active = false;
@@ -302,6 +311,9 @@ public:
 
     // Lock-free abort request; never waits behind queued work.
     void abort() noexcept;
+
+    // Requests that one sample of these RAM values takes.
+    [[nodiscard]] std::size_t count_memory_requests(const std::vector<MeasuringItem>& items) const;
 
     // Thread-safe copy of current UI-facing state and derived UiGates.
     [[nodiscard]] Snapshot snapshot() const;

@@ -342,7 +342,9 @@ std::vector<MeasuringItem> filter_measurements(
     std::vector<MeasuringItem> hits;
     hits.reserve(available.size());
     for (const auto& item : available) {
-        if (find_ci(item.name, q) != std::string_view::npos) {
+        // The spec of a RAM value (group 0) is its name in the ECU software.
+        if (find_ci(item.name, q) != std::string_view::npos ||
+            (item.group == 0U && find_ci(item.spec, q) != std::string_view::npos)) {
             hits.push_back(item);
         }
     }

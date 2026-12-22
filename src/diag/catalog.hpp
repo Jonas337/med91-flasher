@@ -1,5 +1,6 @@
 #pragma once
 
+#include "memory.hpp"
 #include "result.hpp"
 
 #include <cstddef>
@@ -38,6 +39,7 @@ struct MeasuringLabel {
 // Plain UTF-8 diagnostic catalog loaded from `data/*.json` beside med91-flasher.exe:
 // - ecu_map.json: normalized VW part number -> EngineFamily (exact + '?' wildcard patterns)
 // - measuring_axx.json & measuring_cdl.json: { group, field, name, unit, spec }
+// - memory_variables.json (optional): addresses of live values in the ECU's memory, per ECU software
 // - fault_codes.json: measuring status strings (ab16 + 90000) & fault descriptions (code16 + 100000)
 class DiagCatalog {
 public:
@@ -68,6 +70,12 @@ public:
     // Look up a fault description at key (code16 + 100000).
     [[nodiscard]] std::optional<std::string_view> fault_description(std::uint16_t code16) const noexcept;
 
+    // The table for an ECU with this part number or Bosch software number, or nullptr.
+    [[nodiscard]] const MemoryTable* memory_table(std::string_view part_number, std::string_view software) const noexcept;
+    [[nodiscard]] std::span<const MemoryTable> memory_tables() const noexcept { return memory_tables_; }
+    // What is wrong with memory_variables.json, or empty.
+    [[nodiscard]] const std::string& memory_error() const noexcept { return memory_error_; }
+
     [[nodiscard]] std::size_t ecu_map_size() const noexcept {
         return exact_ecu_map_.size() + wildcard_ecu_map_.size();
     }
@@ -87,6 +95,8 @@ private:
     FamilyTable axx_;
     FamilyTable cdl_;
     std::unordered_map<std::uint32_t, std::string> fault_codes_;
+    std::vector<MemoryTable> memory_tables_;
+    std::string memory_error_;
 };
 
 } // namespace med9::diag

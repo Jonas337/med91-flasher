@@ -17,6 +17,7 @@ REQUIRED_DATA_FILES = (
     "measuring_axx.json",
     "measuring_cdl.json",
     "fault_codes.json",
+    "memory_variables.json",
 )
 
 
@@ -241,7 +242,7 @@ def main() -> int:
 
     print(
         f"OK: {args.exe.name} ({len(raw):,} bytes): PE32+ x64, static Qt/CRT "
-        f"({len(imports)} OS DLL imports), no local paths, 4 data/*.json staged, "
+        f"({len(imports)} OS DLL imports), no local paths, {len(REQUIRED_DATA_FILES)} data/*.json staged, "
         f"32-bit J2534 helper staged, {driver_note}"
     )
     return 0

@@ -16,6 +16,8 @@
 namespace med9::ui {
 namespace {
 
+const QString kMemorySource = QStringLiteral("ram");
+
 QJsonObject bound_to_json(const Bound& bound) {
     QJsonObject out;
     const auto put = [&](const QString& key, const std::optional<double>& v) {
@@ -79,6 +81,9 @@ QJsonObject preset_to_json(const Preset& preset) {
     }
     QJsonObject out;
     out[QStringLiteral("name")] = to_qstring(preset.name);
+    if (preset.source == LiveSource::Memory) {
+        out[QStringLiteral("source")] = kMemorySource;
+    }
     out[QStringLiteral("measurements")] = items;
     return out;
 }
@@ -86,13 +91,17 @@ QJsonObject preset_to_json(const Preset& preset) {
 Preset preset_from_json(const QJsonObject& json) {
     Preset out;
     out.name = json.value(QStringLiteral("name")).toString().toStdString();
+    if (json.value(QStringLiteral("source")).toString() == kMemorySource) {
+        out.source = LiveSource::Memory;
+    }
+    const int max_field = out.source == LiveSource::Memory ? 255 : 4;
     for (const QJsonValue& value : json.value(QStringLiteral("measurements")).toArray()) {
         const QJsonObject item = value.toObject();
         WatchItem w;
         w.item.name = item.value(QStringLiteral("name")).toString().toStdString();
         w.item.unit = item.value(QStringLiteral("unit")).toString().toStdString();
         w.item.group = static_cast<std::uint8_t>(std::clamp(item.value(QStringLiteral("group")).toInt(), 0, 255));
-        w.item.field = static_cast<std::uint8_t>(std::clamp(item.value(QStringLiteral("field")).toInt(), 0, 4));
+        w.item.field = static_cast<std::uint8_t>(std::clamp(item.value(QStringLiteral("field")).toInt(), 0, max_field));
         w.limit = limit_from_json(item.value(QStringLiteral("limit")).toObject());
         if (!w.item.name.empty()) {
             out.items.push_back(std::move(w));
