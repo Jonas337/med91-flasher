@@ -47,6 +47,8 @@ private:
     void update_log_toggle_button();
 
     void on_cable_changed(int index);
+    void add_wican_address();
+    void select_cable(const std::string& cable_id);
     void on_fix_driver();
     void on_identify();
     void on_write();
@@ -82,7 +84,7 @@ private:
     QWidget central_widget_;
     QVBoxLayout root_layout_;
 
-    // Header card: OpenPort cable status/picker, guidance line, and live voltage.
+    // Header card: interface picker and status, guidance line, and live voltage.
     QFrame header_card_;
     QVBoxLayout header_layout_;
     QWidget header_top_row_;

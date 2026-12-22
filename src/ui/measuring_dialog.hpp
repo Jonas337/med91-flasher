@@ -1,12 +1,15 @@
 #pragma once
 
 #include "engine.hpp"
+#include "live_logic.hpp"
+#include "preset_store.hpp"
 #include "ui_format.hpp"
 
 #include <QAbstractListModel>
 #include <QAbstractTableModel>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFrame>
@@ -16,6 +19,7 @@
 #include <QListView>
 #include <QPushButton>
 #include <QShortcut>
+#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -54,11 +58,26 @@ public:
 
     // Returns true if row contents changed compared to previous snapshot.
     bool set_rows(const std::vector<MeasuringRow>& rows);
+    void set_limits(const std::vector<WatchItem>& items);
+    // `flash_on` is the current half of the red blink.
+    void set_alerts(std::vector<AlertLevel> levels, bool flash_on);
 
     [[nodiscard]] const std::vector<MeasuringRow>& rows() const noexcept { return rows_; }
 
 private:
     std::vector<MeasuringRow> rows_;
+    std::vector<std::string> limits_;
+    std::vector<AlertLevel> alerts_;
+    bool flash_on_ = false;
+};
+
+// Limit colours win over the selection highlight.
+class AlertDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override;
 };
 
 class MeasuringDialog final : public QDialog {
@@ -78,10 +97,30 @@ private:
     void remap_watched_for_catalog();
     void on_available_activated(const QModelIndex& index);
     void on_remove_selected();
-    void on_toggle_csv();
     void on_start_stop();
     void on_copy_values();
     void update_controls_state();
+    void show_notice(std::string text, Tone tone);
+
+    // Recording: every press of Record makes the next file of the series.
+    bool choose_log_file();
+    void on_record();
+    void start_live_data(bool record);
+    void set_log_path(const QString& path);
+
+    // Presets and limits.
+    void watch_items_changed(bool modified);
+    void show_rows_for_items();
+    void refresh_preset_combo();
+    void on_preset_chosen(int index);
+    void apply_preset(const std::string& name);
+    [[nodiscard]] bool settle_unsaved_changes();
+    bool save_preset_as(std::string name);
+    void on_save_preset();
+    void on_save_preset_as();
+    void on_delete_preset();
+    void edit_limit(int row);
+    void update_alerts();
 
     Engine& engine_;
     bool is_measuring_ = false;
@@ -94,12 +133,29 @@ private:
     std::string last_error_;
     std::uint64_t start_posted_cmd_seq_ = 0U;
     std::uint64_t identify_posted_cmd_seq_ = 0U;
-    std::string csv_path_;
+    // Recording state between a click and the snapshot that confirms it.
+    enum class RecordPending {
+        None,
+        Starting,
+        Stopping,
+    };
+    RecordPending record_pending_ = RecordPending::None;
+    QElapsedTimer record_pending_timer_;
+    bool recording_ = false;
+    std::string csv_path_; // Base name of the series; files are numbered from it.
+
+    PresetStore presets_;
+    std::string active_preset_; // Empty = the list was put together by hand.
+    bool preset_modified_ = false;
+    bool restart_after_stop_ = false;
+    AlertTracker alerts_;
+    QElapsedTimer alert_clock_;
+
     std::string local_notice_;
     Tone local_notice_tone_ = Tone::Neutral;
 
     std::vector<MeasuringItem> all_available_;
-    std::vector<MeasuringItem> watched_items_;
+    std::vector<WatchItem> watched_items_;
     std::vector<MeasuringRow> watched_rows_;
 
     QElapsedTimer rate_timer_;
@@ -110,6 +166,7 @@ private:
     // Models declared before views so views unbind before models are destroyed.
     AvailableMeasurementsModel available_model_;
     MeasuringTableModel watch_model_;
+    AlertDelegate alert_delegate_;
 
     // Root layout declared before child containers so children detach cleanly on destruction.
     QVBoxLayout root_layout_;
@@ -125,6 +182,9 @@ private:
     QLabel rate_value_label_;
     QLabel rate_unit_label_;
 
+    // Limit banner, readable from across the car.
+    QLabel alert_banner_;
+
     // Split panes: Available list on the left, Watching live table on the right.
     QWidget panes_bar_;
     QHBoxLayout panes_layout_;
@@ -135,17 +195,32 @@ private:
     QWidget right_pane_;
     QVBoxLayout right_layout_;
     QLabel watch_header_;
+    QWidget preset_bar_;
+    QHBoxLayout preset_layout_;
+    QLabel preset_label_;
+    QComboBox preset_combo_;
+    QPushButton preset_save_btn_;
+    QPushButton preset_save_as_btn_;
+    QPushButton preset_delete_btn_;
     QTableView watch_table_;
     QShortcut delete_shortcut_;
 
-    // Footer controls bar.
-    QWidget controls_bar_;
-    QHBoxLayout controls_layout_;
+    // Live data and recording.
+    QWidget record_bar_;
+    QHBoxLayout record_layout_;
     QPushButton start_stop_btn_;
-    QPushButton csv_btn_;
-    QPushButton copy_btn_;
-    QPushButton remove_btn_;
+    QPushButton record_btn_;
+    QPushButton log_file_btn_;
+    QLabel format_label_;
+    QComboBox format_combo_;
     QCheckBox turbo_check_;
+
+    // Actions on the watched list.
+    QWidget list_bar_;
+    QHBoxLayout list_layout_;
+    QPushButton limits_btn_;
+    QPushButton remove_btn_;
+    QPushButton copy_btn_;
 
     // Status bar.
     QWidget status_bar_;

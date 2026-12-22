@@ -62,25 +62,24 @@ StyledText format_cable_badge(const LinkSnapshot& link) {
     switch (link.state) {
     case CableState::Connected:
         return {
-            !link.active_label.empty() ? link.active_label : std::string{"OpenPort 2.0 connected"},
+            !link.active_label.empty() ? link.active_label : std::string{"Interface connected"},
             Tone::Ok,
         };
     case CableState::Searching:
         return {
-            !link.auto_selected ? std::string{"Selected cable disconnected"}
-                                : std::string{"Searching for OpenPort 2.0..."},
+            !link.auto_selected ? std::string{"Not connected"} : std::string{"Searching..."},
             Tone::Neutral,
         };
     case CableState::DriverBlocked:
         return {"OpenPort 2.0 driver blocked", Tone::Error};
     case CableState::PermissionDenied:
-        return {"OpenPort 2.0 permission denied", Tone::Error};
+        return {"Permission denied", Tone::Error};
     case CableState::Busy:
-        return {"OpenPort 2.0 in use", Tone::Warning};
+        return {"In use", Tone::Warning};
     case CableState::OpenFailed:
-        return {"OpenPort 2.0 open failed", Tone::Error};
+        return {"Open failed", Tone::Error};
     }
-    return {"Searching for OpenPort 2.0...", Tone::Neutral};
+    return {"Searching...", Tone::Neutral};
 }
 
 StyledText format_cable_guidance(const LinkSnapshot& link) {
@@ -90,7 +89,7 @@ StyledText format_cable_guidance(const LinkSnapshot& link) {
     case CableState::Searching:
         return {
             !link.guidance.empty() ? link.guidance
-                                   : std::string{"Connect an OpenPort 2.0 cable over USB."},
+                                   : std::string{"Connect an interface, or pick one from the list."},
             Tone::Neutral,
         };
     case CableState::DriverBlocked:
@@ -108,30 +107,26 @@ StyledText format_cable_guidance(const LinkSnapshot& link) {
             !link.guidance.empty()
                 ? link.guidance
                 : std::string{
-                      "Permission denied for the OpenPort 2.0 serial device. Add your user to "
-                      "dialout or install a udev rule for USB 0403:cc4d."},
+                      "Permission denied for the serial device. Add your user to dialout or "
+                      "install a udev rule."},
             Tone::Error,
         };
     case CableState::Busy:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{"Close any other application using the OpenPort 2.0 cable."},
+                : std::string{"Close any other application using this interface."},
             Tone::Warning,
         };
     case CableState::OpenFailed:
         return {
             !link.guidance.empty()
                 ? link.guidance
-                : std::string{"Failed to initialize the OpenPort 2.0 cable. Check the driver and reconnect."},
+                : std::string{"Failed to open the interface. Check its driver and reconnect it."},
             Tone::Error,
         };
     }
     return {"", Tone::Neutral};
-}
-
-bool should_show_cable_picker(const LinkSnapshot& link) noexcept {
-    return link.choices.size() > 1U || !link.auto_selected;
 }
 
 bool should_show_fix_driver_button(const LinkSnapshot& link, bool is_windows) noexcept {
@@ -178,7 +173,7 @@ StyledText format_write_hint(const VoltageSnapshot& voltage) {
         break;
     case VoltageStatus::ReadFailed:
         return {
-            "Voltage read failed — check the OpenPort 2.0 cable connection and retry.",
+            "Voltage read failed — check the interface connection and retry.",
             Tone::Error,
         };
     case VoltageStatus::Unavailable:

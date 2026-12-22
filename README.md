@@ -1,37 +1,69 @@
 # MED9.1 Flasher (`med91-flasher`)
 
-Cross-platform 64-bit desktop tool for Bosch MED9.1 ECUs over a **Tactrix OpenPort 2.0** cable.
+64-bit desktop tool for Bosch MED9.1 ECUs over a **WiCAN Pro**, a **Tactrix OpenPort 2.0**, or any other interface with a **J2534 driver**.
 
-Built in C++20 with **Qt 6.8** and a native OpenPort 2.0 driver (`third_party/openport2`) with no external J2534 DLL dependency. Windows releases are linked statically as a single 64-bit executable (`med91-flasher.exe`).
+Built in C++20 with **Qt 6.8**. Windows releases are linked statically: `med91-flasher.exe`, a small helper for 32-bit J2534 drivers, and the `data/` folder.
 
 ![MED9.1 Flasher](docs/screenshot.png)
 
 ## Features
 
 - **Calibration-only flashing** (`0x1C0000..0x1F0000`, 192 KB) from a 2 MB MED9.1 binary, with automatic 132-descriptor checksum verification/correction, battery-voltage check, and progress/log view
-- **Live Data** with a searchable picker, optional KWP2000 Fast Timing (`0x83`), and CSV logging
+- **Live Data** with a searchable picker, presets, limits with colour alerts, numbered recordings, and optional KWP2000 Fast Timing (`0x83`)
 - **Fault Codes** for reading DTCs, viewing freeze frames, and clearing fault memory with automatic re-read
-- **Automatic hot-plug detection** with cable selection when multiple cables are attached
+- **Automatic hot-plug detection** with interface selection
 
 ## Download
 
-Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows, keep the `data/` folder (and optional `drivers/` folder if included) next to `med91-flasher.exe`; on Linux, keep `data/` next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
+Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows, keep `med91-j2534-bridge.exe` and the `data/` folder (and optional `drivers/` folder if included) next to `med91-flasher.exe`; on Linux, keep `data/` next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
 
-## Hardware & drivers
+## Interfaces
 
-No J2534 DLL (`op20pt32.dll`) is required.
+Pick the interface at the top of the main window. **Auto** finds an OpenPort 2.0 or a WiCAN Pro on USB. J2534 drivers and a WiCAN on Wi-Fi are only used when you pick them; the program remembers that choice.
+
+### WiCAN Pro
+
+The program talks to the WiCAN's J2534 server directly, so no driver is needed. On the WiCAN's web page:
+
+1. **J2534 > J2534 settings > Enabled**, then **Submit** (it restarts).
+2. **CAN bus > Bit rate** to 500 kbit/s. *Automatic* can fail with an ECU that stays silent until it is asked.
+3. Choose how it reaches the PC:
+
+| Connection | WiCAN setting | In the interface list |
+|---|---|---|
+| USB, COM port | USB > Connector role *Device*, class *CDC serial* | `WiCAN Pro (USB, COM7)`, found by Auto |
+| USB, network | USB > Connector role *Device*, class *CDC-NCM* | `WiCAN Pro (USB network)`, found by Auto |
+| Its own Wi-Fi | - | `WiCAN Pro (Wi-Fi, ...)` once the PC has joined it |
+| Your network | J2534 > *Expose on LAN* on | `WiCAN Pro at another address...` |
+
+Use USB for writing a calibration. The WiCAN serves one program at a time. Firmware from before 27 October 2026 refuses some frames unless *Allow ECU flashing* is on; update it.
+
+### J2534 drivers (Windows)
+
+Every installed J2534 v04.04 driver with CAN support is listed as `J2534: <name>`, 32-bit and 64-bit alike. That includes the WiCAN driver from MeatPi and the OpenPort 2.0 driver (`op20pt32.dll`). `med91-j2534-bridge.exe` loads the 32-bit ones and has to stay next to `med91-flasher.exe`.
+
+### OpenPort 2.0 (native)
+
+Builds that include the `openport2` library need no J2534 driver:
 
 - **Windows 10/11 (x64):** Works with the existing `openport.sys` driver, `WinUSB` (`openport-winusb`), or Windows' inbox USB serial driver (`usbser.sys`). If Windows reports a blocked, missing, or broken OpenPort driver (Codes 1, 10, 19, 28, 39, 48, or 52), click **Fix OpenPort Driver** in the app header to run the bundled offline `openport-winusb` installer (Microsoft-signed WinUSB driver, compatible with Windows 11 Memory Integrity).
 - **macOS (Apple Silicon & Intel):** Plug and play over `/dev/cu.usbmodem*`; no driver install needed.
 - **Linux (x64 & arm64):** Uses `/dev/ttyACM*`. Add your user to the `dialout` group (or add a udev rule for USB `0403:cc4d`) if permission is denied.
 
+## Live Data
+
+![Live Data with limits](docs/live-data.png)
+
+- **Presets** store a list of measurements with its limits. Switch between them at any time except during a recording; live data restarts by itself. A preset finds its measurements by name, so it also works on another engine code, and tells you what that ECU does not have.
+- **Limits** (double-click a row) turn a measurement yellow, then orange, then flashing red, when it rises to or falls to the values you set. The banner shows the worst one in large letters. Every sample counts, even a spike between two screen updates, and red stays on for two seconds.
+- **Record** starts a run and stops it again. With the name `log.csv` the runs become `log.csv`, `log_2.csv`, `log_3.csv`, and so on. Existing files are never overwritten.
+- **Format** chooses between the original CSV layout and one that opens directly in [ECUxPlot](https://github.com/nyetwurk/ECUxPlot). The ECUxPlot layout needs *Engine Speed (G28)* in the list and holds numbers only.
+
+Presets and settings are kept in `%LOCALAPPDATA%\MED9.1 Flasher` on Windows.
+
 ## Building from source
 
-Clone with submodules:
-
-```bash
-git clone --recursive https://github.com/RazAlonn/med91-flasher.git
-```
+The native OpenPort 2.0 driver is the submodule `third_party/openport2`, whose repository is not public. Without it, clone normally: the build leaves that driver out, and an OpenPort 2.0 works through its J2534 driver instead. With access, add `git submodule update --init`.
 
 ### Windows (x64)
 
@@ -47,11 +79,11 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 asan
 # Run clang-tidy checks
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 tidy
 
-# Build standalone 64-bit release executable + staged data/
+# Build standalone 64-bit release executable + 32-bit J2534 helper + staged data/
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 release
 ```
 
-Release output is written to `build\release\med91-flasher.exe` alongside `build\release\data\`.
+Release output is written to `build\release\`: `med91-flasher.exe`, `med91-j2534-bridge.exe`, and `data\`.
 
 To bundle the optional offline Windows driver installer in a release, place `openport-winusb-setup.exe` and its MIT `LICENSE` in `drivers\` (or point `MED9_DRIVER_STAGE_DIR` at a folder containing them) before running `tools\build.ps1 release`. They are copied to `build\release\drivers\` automatically when present; local dev builds succeed without them.
 
