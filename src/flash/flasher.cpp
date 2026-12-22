@@ -350,7 +350,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
     if (resp.empty() && tx_.device_lost()) {
         record_frame(what, msg, resp, t0);
         return DetailedExchange{
-            Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+            Error::device_open(std::string{what} + ": interface disconnected"),
             false,
             false,
             std::nullopt,
@@ -383,7 +383,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
             if (resp.empty() && tx_.device_lost()) {
                 record_frame(what, msg, resp, t0);
                 return DetailedExchange{
-                    Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                    Error::device_open(std::string{what} + ": interface disconnected"),
                     answered,
                     false,
                     std::nullopt,
@@ -414,7 +414,7 @@ Med9Flasher::DetailedExchange Med9Flasher::exchange_detailed(
             if (resp.empty() && tx_.device_lost()) {
                 record_frame(what, msg, resp, t0);
                 return DetailedExchange{
-                    Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                    Error::device_open(std::string{what} + ": interface disconnected"),
                     answered,
                     false,
                     std::nullopt,
@@ -514,7 +514,7 @@ Med9Flasher::DetailedExchange Med9Flasher::poll_routine_detailed(
         tx_.keep_alive();
         if (tx_.device_lost()) {
             return DetailedExchange{
-                Error::device_open(std::string{what} + ": OpenPort 2.0 cable disconnected"),
+                Error::device_open(std::string{what} + ": interface disconnected"),
                 saw_reply,
                 false,
                 std::nullopt,

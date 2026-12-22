@@ -4,7 +4,9 @@
 #include "link/private/can_port.hpp"
 #include "link/private/openport_test_hooks.hpp"
 
+#if MED9_HAS_OPENPORT2
 #include "fake_openport_device.hpp"
+#endif
 
 #include <doctest/doctest.h>
 
@@ -1240,6 +1242,7 @@ TEST_CASE("Link surfaces DriverBlocked (Code 39), PermissionDenied, Busy, and pi
     CHECK(hw.probe_calls == probes_before);
 }
 
+#if MED9_HAS_OPENPORT2
 TEST_CASE("Real OpenPort 2.0 host probe executes safely offline") {
     const auto host = lp::make_openport_host();
     REQUIRE(static_cast<bool>(host.probe));
@@ -1251,6 +1254,7 @@ TEST_CASE("Real OpenPort 2.0 host probe executes safely offline") {
            probed.health == med9::LinkHealth::PermissionDenied ||
            probed.health == med9::LinkHealth::Busy));
 }
+#endif
 
 TEST_CASE("Med9Flasher reconnect(Initial) resets TP2.0 channel without closing pinned Link port") {
     EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
@@ -1613,7 +1617,7 @@ TEST_CASE("Link::poll respects preferred_id on mid-read_vbatt cable drop and exp
     CHECK(drop_tick.health == med9::LinkHealth::Searching);
     CHECK(drop_tick.preferred_id == "cable-b");
     CHECK(!drop_tick.auto_selected);
-    CHECK(drop_tick.guidance == "Selected OpenPort 2.0 cable is not connected.");
+    CHECK(drop_tick.guidance == "Selected interface is not connected.");
     CHECK(!lp::OpenPortTestAccess::has_port(*link));
 }
 
@@ -1639,6 +1643,7 @@ TEST_CASE("echo_ring_take rejects non-DLC-8 zero-extended frames without consumi
     CHECK(ring.size() == 1U);
 }
 
+#if MED9_HAS_OPENPORT2
 TEST_CASE("OpenPortCanPort::read_can(0) drains past buffered TX echoes to return queued ECU frames") {
     auto fake = std::make_shared<openport2::test::FakeOpenPortDevice>();
     std::unique_ptr<openport2::Device> dev;
@@ -1683,6 +1688,7 @@ TEST_CASE("OpenPortCanPort::read_can(0) drains past buffered TX echoes to return
 
     port->close();
 }
+#endif
 
 TEST_CASE("Link auto-select falls back across failing ready choices and surfaces OpenFailed") {
     EnvGuard capture_guard{"MED9_CAPTURE_PATH"};
@@ -1794,6 +1800,7 @@ TEST_CASE("OpenPortCanPort classifies open and filter failures as DeviceOpen and
     capture_guard.set(
         (std::filesystem::temp_directory_path() / "med9_nonexistent_tp20_test_dir" / "cap.log").string());
 
+#if MED9_HAS_OPENPORT2
     // 1. Open timeout maps to DeviceOpen + OpenFailed.
     {
         const auto timeout_st = openport2::Status::failure(
@@ -1901,6 +1908,7 @@ TEST_CASE("OpenPortCanPort classifies open and filter failures as DeviceOpen and
         CHECK(clock.sleep_calls == 0U);
         CHECK(clock.now == 0.0);
     }
+#endif
 
     // 6. Link::Impl::ensure_open() normalizes non-Aborted host errors to ErrorKind::DeviceOpen.
     {

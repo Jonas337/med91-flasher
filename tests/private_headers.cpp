@@ -104,6 +104,7 @@ bool is_os_header(std::string_view target) {
         "winsock.h",
         "winsock2.h",
         "ws2tcpip.h",
+        "iphlpapi.h",
         "winreg.h",
         "winbase.h",
         "winuser.h",
@@ -136,12 +137,15 @@ bool is_os_header(std::string_view target) {
         "unistd.h",
         "termios.h",
         "poll.h",
+        "netdb.h",
+        "ifaddrs.h",
         "pthread.h",
         "dlfcn.h",
         "dirent.h",
     };
     const std::string low = to_lower_ascii(target);
     if (starts_with(low, "sys/") || starts_with(low, "netinet/") || starts_with(low, "arpa/") ||
+        starts_with(low, "net/") ||
         starts_with(low, "iokit/") || starts_with(low, "corefoundation/") || starts_with(low, "mach/")) {
         return true;
     }

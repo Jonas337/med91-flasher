@@ -350,31 +350,6 @@ private:
 
 } // namespace
 
-bool echo_ring_take(
-    std::deque<CanFrame>& ring,
-    std::uint32_t can_id,
-    std::span<const std::uint8_t> data) {
-    const auto it = std::find_if(ring.begin(), ring.end(), [&](const CanFrame& rec) {
-        if (rec.can_id != can_id || data.size() < rec.data.size()) {
-            return false;
-        }
-        // Only exact-length echoes or DLC-8 zero-padded echoes from TxFlags::PadTo8 match.
-        if (data.size() != rec.data.size() && data.size() != 8U) {
-            return false;
-        }
-        if (!std::equal(rec.data.begin(), rec.data.end(), data.begin())) {
-            return false;
-        }
-        const auto tail = data.subspan(rec.data.size());
-        return std::all_of(tail.begin(), tail.end(), [](std::uint8_t b) { return b == 0U; });
-    });
-    if (it == ring.end()) {
-        return false;
-    }
-    ring.erase(it);
-    return true;
-}
-
 std::unique_ptr<CanPort> OpenPortTestAccess::wrap_openport_device(
     std::unique_ptr<openport2::Device> dev) {
     return std::make_unique<OpenPortCanPort>(std::move(dev));
