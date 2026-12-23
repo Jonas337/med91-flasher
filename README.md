@@ -2,7 +2,7 @@
 
 64-bit desktop tool for Bosch MED9.1 ECUs over a **WiCAN Pro**, a **Tactrix OpenPort 2.0**, or any other interface with a **J2534 driver**.
 
-Built in C++20 with **Qt 6.8**. Windows releases are linked statically: `med91-flasher.exe`, a small helper for 32-bit J2534 drivers, and the `data/` folder.
+Built in C++20 with **Qt 6.8**. Windows releases are linked statically: `med91-flasher.exe`, an optional helper for 32-bit J2534 drivers, and the `data/` folder.
 
 ![MED9.1 Flasher](docs/screenshot.png)
 
@@ -15,7 +15,7 @@ Built in C++20 with **Qt 6.8**. Windows releases are linked statically: `med91-f
 
 ## Download
 
-Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows, keep `med91-j2534-bridge.exe` and the `data/` folder (and optional `drivers/` folder if included) next to `med91-flasher.exe`; on Linux, keep `data/` next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
+Prebuilt binaries are available on the [Releases](https://github.com/RazAlonn/med91-flasher/releases) page. On Windows, keep the `data/` folder (and optional `drivers/` folder if included) next to `med91-flasher.exe`; on Linux, keep `data/` next to `med91-flasher`; on macOS, `data/` is bundled inside `med91-flasher.app`.
 
 ## Interfaces
 
@@ -40,7 +40,7 @@ Use USB for writing a calibration. The WiCAN serves one program at a time. Firmw
 
 ### J2534 drivers (Windows)
 
-Every installed J2534 v04.04 driver with CAN support is listed as `J2534: <name>`, 32-bit and 64-bit alike. That includes the WiCAN driver from MeatPi and the OpenPort 2.0 driver (`op20pt32.dll`). `med91-j2534-bridge.exe` loads the 32-bit ones and has to stay next to `med91-flasher.exe`.
+Every installed J2534 v04.04 driver with CAN support is listed as `J2534: <name>`, 32-bit and 64-bit alike. That includes the WiCAN driver from MeatPi and the OpenPort 2.0 driver (`op20pt32.dll`). The 32-bit ones need the helper `med91-j2534-bridge.exe` next to `med91-flasher.exe`. Without 32-bit drivers you can leave it out: the native WiCAN Pro connection and 64-bit drivers do not use it.
 
 ### OpenPort 2.0 (native)
 
@@ -103,6 +103,9 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 tidy
 
 # Build standalone 64-bit release executable + 32-bit J2534 helper + staged data/
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 release
+
+# The same without the helper
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 release -NoJ2534Helper
 ```
 
 Release output is written to `build\release\`: `med91-flasher.exe`, `med91-j2534-bridge.exe`, and `data\`.
@@ -111,7 +114,7 @@ To bundle the optional offline Windows driver installer in a release, place `ope
 
 ### macOS & Linux
 
-Requires CMake 3.25+, Ninja, Qt 6.5+ (`brew install qt@6` on macOS, `qt6-base-dev` on Debian/Ubuntu), and `clang-tidy`.
+Requires CMake 3.25+, Ninja, Qt 6.4+ (`brew install qt@6` on macOS, `qt6-base-dev` on Debian/Ubuntu), and `clang-tidy`.
 
 ```bash
 # Run unit & simulator tests under ASan + UBSan

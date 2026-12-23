@@ -64,6 +64,8 @@ else()
         -Werror
         -Wswitch-enum
         -Werror=unused-result
+        # GCC reports std::optional falsely at -O3, differently in each version.
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-error=maybe-uninitialized>
     )
     if(MED9_ENABLE_ASAN)
         target_compile_options(med9_strict_options INTERFACE
@@ -218,7 +220,7 @@ endif()
 
 # --- 5. med9ui (Qt 6; only target linking Qt; includes engine.hpp ONLY) ---
 if(MED9_BUILD_UI)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
 
     set(CMAKE_AUTOMOC ON)
 

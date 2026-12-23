@@ -357,8 +357,8 @@ struct KnownDrivers {
         } else if (it->second == DllMachine::X86 && !have_bridge) {
             choice.ready = false;
             choice.issue = LinkHealth::OpenFailed;
-            choice.guidance = "This is a 32-bit J2534 driver, and med91-j2534-bridge.exe is missing. "
-                              "Keep it in the same folder as med91-flasher.exe.";
+            choice.guidance = "This is a 32-bit J2534 driver. It needs the optional helper med91-j2534-bridge.exe "
+                              "in the same folder as med91-flasher.exe.";
         }
         out.choices.push_back(std::move(choice));
     }
