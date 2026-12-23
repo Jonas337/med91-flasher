@@ -1,7 +1,10 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet("asan", "tidy", "release")]
-    [string]$Preset
+    [string]$Preset,
+
+    # Release without med91-j2534-bridge.exe, which only 32-bit J2534 drivers need.
+    [switch]$NoJ2534Helper
 )
 
 $ErrorActionPreference = "Stop"
@@ -217,7 +220,11 @@ switch ($Preset) {
             "-DMED9_BUILD_TESTS=OFF"
         ) + $ReleaseExtraArgs)
         Invoke-Checked cmake @("--build", $BuildDir)
-        Build-J2534Bridge $BuildDir
+        if ($NoJ2534Helper) {
+            Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $BuildDir "med91-j2534-bridge.exe")
+        } else {
+            Build-J2534Bridge $BuildDir
+        }
         $ExePath = Join-Path $BuildDir "med91-flasher.exe"
         $checkArgs = @() + $Python.Args + @(
             (Join-Path $RepoRoot "tools\check_binary.py"),

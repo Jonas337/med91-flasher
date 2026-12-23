@@ -112,17 +112,18 @@ def check_release_data(exe_path: Path) -> None:
             raise ValueError(f"Staged data file is empty: {fpath}")
 
 
-def check_j2534_bridge(exe_path: Path, forbidden_prefixes: tuple[str, ...]) -> None:
-    """The helper has to be 32-bit, because that is what the drivers are, and run on its own."""
+def check_j2534_bridge(exe_path: Path, forbidden_prefixes: tuple[str, ...]) -> bool:
+    """False without the optional helper. It has to be 32-bit, like the drivers, and run on its own."""
     bridge = exe_path.parent / J2534_BRIDGE_NAME
     if not bridge.is_file():
-        raise ValueError(f"Missing {bridge}: 32-bit J2534 drivers would not work")
+        return False
     machine, imports = parse_pe(bridge.read_bytes())
     if machine != IMAGE_FILE_MACHINE_I386:
         raise ValueError(f"{bridge.name} PE machine is 0x{machine:04X}, expected 0x014C (32-bit)")
     bad = [dll for dll in imports if dll.lower().startswith(forbidden_prefixes)]
     if bad:
         raise ValueError(f"{bridge.name} dynamically imports forbidden DLLs: {bad}")
+    return True
 
 
 def _make_same_length_dot_prefix(span: int) -> bytes:
@@ -221,7 +222,7 @@ def main() -> int:
 
     check_release_data(args.exe)
     try:
-        check_j2534_bridge(args.exe, forbidden_prefixes)
+        has_bridge = check_j2534_bridge(args.exe, forbidden_prefixes)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -243,7 +244,7 @@ def main() -> int:
     print(
         f"OK: {args.exe.name} ({len(raw):,} bytes): PE32+ x64, static Qt/CRT "
         f"({len(imports)} OS DLL imports), no local paths, {len(REQUIRED_DATA_FILES)} data/*.json staged, "
-        f"32-bit J2534 helper staged, {driver_note}"
+        f"{'32-bit J2534 helper staged' if has_bridge else 'no 32-bit J2534 helper (optional)'}, {driver_note}"
     )
     return 0
 
