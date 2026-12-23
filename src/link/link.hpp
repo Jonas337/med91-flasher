@@ -29,7 +29,9 @@ struct CableChoice {
     std::string label;
     bool ready = true;
     LinkHealth issue = LinkHealth::Searching;
-    std::string guidance;
+    std::string guidance{};
+    // Never opened by automatic selection (J2534 driver DLLs, Wi-Fi and custom addresses).
+    bool manual_only = false;
 
     [[nodiscard]] friend bool operator==(const CableChoice&, const CableChoice&) = default;
 };
@@ -47,7 +49,11 @@ struct LinkStatus {
     [[nodiscard]] friend bool operator==(const LinkStatus&, const LinkStatus&) = default;
 };
 
-// Production Tactrix OpenPort 2.0 (native raw CAN) VW TP2.0 + KWP2000 Transport with hot-plug polling.
+// Cable ID for a WiCAN Pro at "host" or "host:port"; empty when that is not a usable address.
+[[nodiscard]] std::string wican_cable_id(std::string_view address);
+
+// Production VW TP2.0 + KWP2000 Transport with hot-plug polling, over any raw CAN interface:
+// OpenPort 2.0 (native), WiCAN Pro (native J2534 server client), or an installed J2534 DLL.
 class Link final : public Transport {
 public:
     static constexpr std::uint8_t kDefaultEcuDest = 0x01U;

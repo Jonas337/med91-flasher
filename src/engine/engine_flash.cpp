@@ -42,9 +42,20 @@ void Engine::Impl::publish_identity_from_flasher(const flash::Med9Flasher& flash
     }
     detected_family = fam;
 
+    const diag::MemoryTable* const memory =
+        catalog.has_value() ? catalog->memory_table(id.part_number, id.bosch_sw) : nullptr;
+
     const std::lock_guard<std::mutex> lock(state_mutex);
     state.has_identity = true;
     state.identity = id;
+    memory_table = memory;
+    state.available_memory.clear();
+    state.memory_note.clear();
+    if (memory != nullptr) {
+        state.available_memory = engine_private::map_available_memory(*memory);
+    } else if (catalog.has_value()) {
+        state.memory_note = engine_private::describe_missing_memory_table(*catalog, true);
+    }
     state.engine_family =
         fam.has_value() ? std::string(diag::engine_family_name(*fam)) : std::string{};
     if (catalog.has_value() && fam.has_value()) {
@@ -91,7 +102,7 @@ void Engine::Impl::handle_identify() {
     }
     if (transport->device_lost()) {
         diag_session->notify_channel_generation(0U);
-        set_idle_error("OpenPort 2.0 adapter disconnected while reading ECU identity.");
+        set_idle_error("Interface disconnected while reading ECU identity.");
         return;
     }
     publish_identity_from_flasher(flasher);
@@ -147,7 +158,7 @@ void Engine::Impl::handle_connect_security() {
     }
     if (transport->device_lost()) {
         diag_session->notify_channel_generation(0U);
-        set_idle_error("OpenPort 2.0 adapter disconnected while reading ECU identity.");
+        set_idle_error("Interface disconnected while reading ECU identity.");
         return;
     }
     publish_identity_from_flasher(flasher);

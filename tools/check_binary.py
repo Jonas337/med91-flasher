@@ -10,11 +10,14 @@ import sys
 from pathlib import Path
 
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
+IMAGE_FILE_MACHINE_I386 = 0x014C
+J2534_BRIDGE_NAME = "med91-j2534-bridge.exe"
 REQUIRED_DATA_FILES = (
     "ecu_map.json",
     "measuring_axx.json",
     "measuring_cdl.json",
     "fault_codes.json",
+    "memory_variables.json",
 )
 
 
@@ -73,17 +76,19 @@ def parse_pe(data: bytes) -> tuple[int, list[str]]:
     return machine, imports
 
 
-def check_no_local_paths(data: bytes, repo_root: Path) -> list[str]:
+def check_no_local_paths(data: bytes, repo_root: Path, program_name: str) -> list[str]:
     lower_ascii = data.lower()
     lower_utf16 = data.decode("utf-16le", errors="ignore").lower()
 
     needles = [
         "c:\\users\\",
         "c:/users/",
-        repo_root.name.lower(),
         str(repo_root).lower(),
         str(repo_root).replace("\\", "/").lower(),
     ]
+    # A default clone is named like the program, whose messages mention its own file name.
+    if repo_root.name.lower() != program_name.lower():
+        needles.append(repo_root.name.lower())
     username = os.environ.get("USERNAME", "").strip().lower()
     if len(username) >= 3:
         needles.append(f"\\{username}\\")
@@ -105,6 +110,19 @@ def check_release_data(exe_path: Path) -> None:
         parsed = json.loads(fpath.read_text(encoding="utf-8"))
         if not parsed:
             raise ValueError(f"Staged data file is empty: {fpath}")
+
+
+def check_j2534_bridge(exe_path: Path, forbidden_prefixes: tuple[str, ...]) -> None:
+    """The helper has to be 32-bit, because that is what the drivers are, and run on its own."""
+    bridge = exe_path.parent / J2534_BRIDGE_NAME
+    if not bridge.is_file():
+        raise ValueError(f"Missing {bridge}: 32-bit J2534 drivers would not work")
+    machine, imports = parse_pe(bridge.read_bytes())
+    if machine != IMAGE_FILE_MACHINE_I386:
+        raise ValueError(f"{bridge.name} PE machine is 0x{machine:04X}, expected 0x014C (32-bit)")
+    bad = [dll for dll in imports if dll.lower().startswith(forbidden_prefixes)]
+    if bad:
+        raise ValueError(f"{bridge.name} dynamically imports forbidden DLLs: {bad}")
 
 
 def _make_same_length_dot_prefix(span: int) -> bytes:
@@ -189,7 +207,7 @@ def main() -> int:
         print(f"ERROR: loose DLLs found beside {args.exe.name}: {loose_dlls}", file=sys.stderr)
         return 1
 
-    hits = check_no_local_paths(raw, args.repo_root)
+    hits = check_no_local_paths(raw, args.repo_root, args.exe.stem)
     if hits:
         print(f"ERROR: local path / username strings found in {args.exe.name}: {hits}", file=sys.stderr)
         return 1
@@ -202,6 +220,11 @@ def main() -> int:
         return 1
 
     check_release_data(args.exe)
+    try:
+        check_j2534_bridge(args.exe, forbidden_prefixes)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     driver_dir = args.exe.parent / "drivers"
     driver_exe = driver_dir / "openport-winusb-setup.exe"
@@ -219,7 +242,8 @@ def main() -> int:
 
     print(
         f"OK: {args.exe.name} ({len(raw):,} bytes): PE32+ x64, static Qt/CRT "
-        f"({len(imports)} OS DLL imports), no local paths, 4 data/*.json staged, {driver_note}"
+        f"({len(imports)} OS DLL imports), no local paths, {len(REQUIRED_DATA_FILES)} data/*.json staged, "
+        f"32-bit J2534 helper staged, {driver_note}"
     )
     return 0
 

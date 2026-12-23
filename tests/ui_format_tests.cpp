@@ -24,7 +24,7 @@ bool contains_ci(std::string_view haystack, std::string_view needle) {
 
 } // namespace
 
-TEST_CASE("ui_format: cable badge, guidance, and progressive picker visibility") {
+TEST_CASE("ui_format: cable badge and guidance") {
     med9::LinkSnapshot link;
     link.state = med9::CableState::Searching;
     link.auto_selected = true;
@@ -33,10 +33,9 @@ TEST_CASE("ui_format: cable badge, guidance, and progressive picker visibility")
     CHECK(searching_badge.tone == med9::ui::Tone::Neutral);
     CHECK(contains_ci(searching_badge.text, "searching"));
     CHECK(searching_guide.tone == med9::ui::Tone::Neutral);
-    CHECK(contains_ci(searching_guide.text, "openport"));
-    CHECK_FALSE(med9::ui::should_show_cable_picker(link));
+    CHECK(contains_ci(searching_guide.text, "interface"));
 
-    // Connected with 1 cable hides dropdown and hides guidance line.
+    // Connected hides the guidance line.
     link.state = med9::CableState::Connected;
     link.active_id = "usb:1";
     link.active_label = "OpenPort 2.0 (COM4)";
@@ -46,16 +45,6 @@ TEST_CASE("ui_format: cable badge, guidance, and progressive picker visibility")
     CHECK(conn_badge.tone == med9::ui::Tone::Ok);
     CHECK(conn_badge.text == "OpenPort 2.0 (COM4)");
     CHECK(conn_guide.text.empty());
-    CHECK_FALSE(med9::ui::should_show_cable_picker(link));
-
-    // 2 cables shows dropdown automatically.
-    link.choices.push_back({"usb:2", "OpenPort 2.0 (COM5)", true});
-    CHECK(med9::ui::should_show_cable_picker(link));
-
-    // Manual selection keeps picker visible even with <= 1 cable.
-    link.choices.resize(1U);
-    link.auto_selected = false;
-    CHECK(med9::ui::should_show_cable_picker(link));
 
     // Windows broken/blocked driver surfaces error badge + openport-winusb guidance.
     med9::LinkSnapshot blocked;

@@ -56,6 +56,7 @@ struct Engine::Impl {
     std::optional<engine_private::StagedCal> staged_cal;
     std::uint64_t next_ticket_id = 0U;
     bool selecting_cable = false;
+    const diag::MemoryTable* memory_table = nullptr; // in `catalog`, for the identified ECU
 
     std::mutex queue_mutex;
     std::condition_variable queue_cv;

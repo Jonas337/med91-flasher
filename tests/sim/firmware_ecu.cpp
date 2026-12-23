@@ -102,6 +102,39 @@ Bytes FirmwareEcu::nrc(std::uint8_t sid, std::uint8_t code) {
     return Bytes{0x7FU, sid, code};
 }
 
+// The rules of MED9.1's own handler.
+Bytes FirmwareEcu::define_memory_list(std::span<const std::uint8_t> msg) {
+    if (memory_define_nrc.has_value()) {
+        return nrc(0x2CU, *memory_define_nrc);
+    }
+    if (msg.size() < 3U) {
+        return nrc(0x2CU, 0x10U);
+    }
+    const std::uint8_t id = msg[1];
+    if (id < 0xF0U || id > 0xF9U) {
+        return nrc(0x2CU, 0x31U);
+    }
+    auto& list = memory_lists[id];
+    if (msg[2] == 0x04U) {
+        list.clear();
+        return Bytes{0x6CU, id};
+    }
+    if (!list.empty()) {
+        return nrc(0x2CU, 0x22U);
+    }
+    std::size_t position = 1U;
+    for (std::size_t i = 2U; i < msg.size(); i += 6U) {
+        const bool full = list.size() >= (id == 0xF0U ? 20U : 3U);
+        if (i + 6U > msg.size() || msg[i] != 0x03U || msg[i + 1U] != position || full) {
+            list.clear();
+            return nrc(0x2CU, 0x12U);
+        }
+        list.emplace_back(read_u24_be(msg, i + 3U), msg[i + 2U]);
+        position += msg[i + 2U];
+    }
+    return Bytes{0x6CU, id};
+}
+
 Bytes FirmwareEcu::respond(std::span<const std::uint8_t> msg) {
     if (msg.empty()) {
         return {};
@@ -404,11 +437,25 @@ Bytes FirmwareEcu::respond(std::span<const std::uint8_t> msg) {
     // ReadDataByLocalIdentifier (0x21 <group>): default-session measuring blocks.
     if (sid == 0x21U) {
         const std::uint8_t group = sub.value_or(0x00U);
+        if (group >= 0xF0U && group <= 0xF9U) {
+            Bytes out = {0x61U, group};
+            for (const auto& [address, size] : memory_lists[group]) {
+                for (std::uint32_t at = address; at < address + size; ++at) {
+                    out.push_back(at < flash.size() ? flash.at(at) : ram[at]);
+                }
+            }
+            return out.size() > 2U ? out : nrc(0x21U, 0x12U);
+        }
         if (std::find(measuring_nrc_groups.begin(), measuring_nrc_groups.end(), group) !=
             measuring_nrc_groups.end()) {
             return nrc(0x21U, kNrcRequestOutOfRange);
         }
         return Bytes{0x61U, group, 0x01U, 0x7DU, 0x20U, 0x05U, 0x3CU, 0x7EU};
+    }
+
+    // DynamicallyDefineLocalIdentifier (0x2C): lists of memory addresses, read with 21 F0..F9.
+    if (sid == 0x2CU) {
+        return define_memory_list(msg);
     }
 
     // AccessTimingParameters (0x83): fast timing read/set.

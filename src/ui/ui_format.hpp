@@ -26,8 +26,6 @@ struct StyledText {
 
 [[nodiscard]] StyledText format_cable_guidance(const LinkSnapshot& link);
 
-[[nodiscard]] bool should_show_cable_picker(const LinkSnapshot& link) noexcept;
-
 [[nodiscard]] bool should_show_fix_driver_button(
     const LinkSnapshot& link,
     bool is_windows) noexcept;

@@ -30,7 +30,7 @@ struct Link::Impl {
     lp::Tp20Channel tp20;
 
     explicit Impl(std::uint8_t dest)
-        : host(lp::make_openport_host()),
+        : host(lp::make_default_host()),
           tp20(dest, &default_clock) {}
 
     [[nodiscard]] bool has_open_callback() const noexcept {
@@ -45,7 +45,7 @@ struct Link::Impl {
             return host.open(endpoint_id);
         }
         lp::HostOpenResult out;
-        out.error = Error::device_open("No OpenPort 2.0 host configured.");
+        out.error = Error::device_open("No interface host configured.");
         return out;
     }
 
@@ -56,7 +56,7 @@ struct Link::Impl {
             return err;
         }
         std::string msg =
-            err.message.empty() ? "Failed to open OpenPort 2.0 cable" : std::move(err.message);
+            err.message.empty() ? "Failed to open the interface" : std::move(err.message);
         return Error::device_open(std::move(msg));
     }
 
@@ -66,10 +66,10 @@ struct Link::Impl {
             return ok();
         }
         if (tp20.aborted()) {
-            return Error::aborted("Aborted while opening OpenPort 2.0");
+            return Error::aborted("Aborted while opening the interface");
         }
         if (!has_open_callback()) {
-            return Error::device_open("No OpenPort 2.0 host configured.");
+            return Error::device_open("No interface host configured.");
         }
 
         if (!preferred_id.empty()) {
@@ -78,7 +78,7 @@ struct Link::Impl {
                 if (opened.ok()) {
                     opened.port->close();
                 }
-                return Error::aborted("Aborted while opening OpenPort 2.0");
+                return Error::aborted("Aborted while opening the interface");
             }
             if (!opened.ok()) {
                 return normalize_open_error(std::move(opened.error));
@@ -92,23 +92,23 @@ struct Link::Impl {
         if (host.probe) {
             const lp::HostProbe probed = host.probe();
             if (tp20.aborted()) {
-                return Error::aborted("Aborted while opening OpenPort 2.0");
+                return Error::aborted("Aborted while opening the interface");
             }
             std::optional<Error> first_open_err;
             bool first_open_is_searching = true;
             for (const auto& c : probed.choices) {
-                if (!c.ready) {
+                if (!c.ready || c.manual_only) {
                     continue;
                 }
                 if (tp20.aborted()) {
-                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                    return Error::aborted("Aborted while opening the interface");
                 }
                 lp::HostOpenResult opened = invoke_open(c.id);
                 if (tp20.aborted()) {
                     if (opened.ok()) {
                         opened.port->close();
                     }
-                    return Error::aborted("Aborted while opening OpenPort 2.0");
+                    return Error::aborted("Aborted while opening the interface");
                 }
                 if (opened.ok()) {
                     port = std::move(opened.port);
@@ -134,17 +134,17 @@ struct Link::Impl {
                     msg = "OpenPort 2.0 driver is blocked";
                     break;
                 case LinkHealth::PermissionDenied:
-                    msg = "Permission denied opening OpenPort 2.0";
+                    msg = "Permission denied opening the interface";
                     break;
                 case LinkHealth::Busy:
-                    msg = "OpenPort 2.0 cable is in use by another application";
+                    msg = "The interface is in use by another application";
                     break;
                 case LinkHealth::OpenFailed:
-                    msg = "Failed to open OpenPort 2.0 cable";
+                    msg = "Failed to open the interface";
                     break;
                 case LinkHealth::Searching:
                 case LinkHealth::Connected:
-                    msg = "No OpenPort 2.0 cable detected";
+                    msg = "No diagnostic interface detected";
                     break;
             }
             if (!probed.guidance.empty()) {
@@ -158,7 +158,7 @@ struct Link::Impl {
             if (opened.ok()) {
                 opened.port->close();
             }
-            return Error::aborted("Aborted while opening OpenPort 2.0");
+            return Error::aborted("Aborted while opening the interface");
         }
         if (!opened.ok()) {
             return normalize_open_error(std::move(opened.error));
@@ -182,7 +182,7 @@ struct Link::Impl {
             }
             if (target == nullptr) {
                 out.health = LinkHealth::Searching;
-                out.guidance = "Selected OpenPort 2.0 cable is not connected.";
+                out.guidance = "Selected interface is not connected.";
                 return;
             }
             if (!target->ready) {
@@ -277,6 +277,9 @@ void Link::select_cable(std::string_view id) {
     const std::string next_id(id);
     const bool switching_active =
         impl_->port != nullptr && !next_id.empty() && next_id != impl_->active_id;
+    if (impl_->host.on_select) {
+        impl_->host.on_select(next_id);
+    }
     impl_->preferred_id = next_id;
     impl_->auto_selected = impl_->preferred_id.empty();
     if (switching_active) {
@@ -330,7 +333,7 @@ LinkStatus Link::poll() {
         }
         if (target == nullptr) {
             out.health = LinkHealth::Searching;
-            out.guidance = "Selected OpenPort 2.0 cable is not connected.";
+            out.guidance = "Selected interface is not connected.";
             out.voltage = VoltageReading::unavailable();
             return out;
         }
@@ -404,7 +407,7 @@ LinkStatus Link::poll() {
     };
 
     for (const auto& c : probed.choices) {
-        if (!c.ready) {
+        if (!c.ready || c.manual_only) {
             continue;
         }
         if (impl_->tp20.aborted()) {
@@ -523,7 +526,7 @@ VoltageReading Link::read_voltage() {
         return VoltageReading::unavailable(opened.error().message);
     }
     if (impl_->port == nullptr) {
-        return VoltageReading::unavailable("OpenPort 2.0 device not open");
+        return VoltageReading::unavailable("Interface not open");
     }
     const auto res = impl_->port->read_vbatt();
     if (res.ok()) {

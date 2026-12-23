@@ -97,6 +97,21 @@ function Invoke-Checked {
     }
 }
 
+# Most J2534 drivers are 32-bit DLLs; this 32-bit helper loads them for the 64-bit program.
+# The Visual Studio generator brings its own x86 compiler, whatever environment is active.
+function Build-J2534Bridge {
+    param([string]$DestinationDir)
+    $BridgeDir = Join-Path $RepoRoot "build\j2534-bridge"
+    Invoke-Checked cmake @(
+        "-S", (Join-Path $RepoRoot "bridge"),
+        "-B", $BridgeDir,
+        "-G", "Visual Studio 17 2022",
+        "-A", "Win32"
+    )
+    Invoke-Checked cmake @("--build", $BridgeDir, "--config", "Release")
+    Copy-Item -Force (Join-Path $BridgeDir "Release\med91-j2534-bridge.exe") $DestinationDir
+}
+
 Import-Vcvars64
 $Ninja = Find-Ninja
 
@@ -202,6 +217,7 @@ switch ($Preset) {
             "-DMED9_BUILD_TESTS=OFF"
         ) + $ReleaseExtraArgs)
         Invoke-Checked cmake @("--build", $BuildDir)
+        Build-J2534Bridge $BuildDir
         $ExePath = Join-Path $BuildDir "med91-flasher.exe"
         $checkArgs = @() + $Python.Args + @(
             (Join-Path $RepoRoot "tools\check_binary.py"),

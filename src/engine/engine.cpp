@@ -51,6 +51,10 @@ Engine::Impl::Impl(EngineConfig cfg, TransportFactory tf, ClockFactory cf)
                 // ECU identification resolves the exact family (AXX vs CDL).
                 state.available_measurements =
                     engine_private::map_available_measurements(*catalog, diag::EngineFamily::Cdl);
+                state.memory_note = engine_private::describe_missing_memory_table(*catalog, false);
+                if (!catalog->memory_error().empty()) {
+                    append_log_locked(LogLevel::Warning, state.memory_note);
+                }
             } else {
                 append_log_locked(
                     LogLevel::Warning,
@@ -218,14 +222,14 @@ void Engine::Impl::poll_idle_link() {
                         issue_msg = "OpenPort 2.0 driver blocked";
                         break;
                     case CableState::PermissionDenied:
-                        issue_msg = "OpenPort 2.0 permission denied";
+                        issue_msg = "Interface permission denied";
                         break;
                     case CableState::Busy:
-                        issue_msg = "OpenPort 2.0 in use";
+                        issue_msg = "Interface in use";
                         level = LogLevel::Warning;
                         break;
                     case CableState::OpenFailed:
-                        issue_msg = "OpenPort 2.0 open failed";
+                        issue_msg = "Interface open failed";
                         break;
                     case CableState::Searching:
                     case CableState::Connected:
@@ -306,12 +310,12 @@ void Engine::Impl::handle_select_cable(const CmdSelectCable& cmd) {
         state.voltage = VoltageSnapshot{};
         state.last_flash_verdict = FlashVerdict::None;
         state.last_error.clear();
-        state.status_text = selected_cable_id.empty() ? "Auto-selecting OpenPort 2.0 cable." : "Cable selected.";
+        state.status_text = selected_cable_id.empty() ? "Auto-selecting the interface." : "Interface selected.";
         state.gates = engine_private::compute_gates(
             state.activity, state.voltage, abort_pending.load(std::memory_order_acquire));
         append_log_locked(
             LogLevel::Info,
-            "Selected OpenPort 2.0 cable: " + (selected_cable_id.empty() ? std::string{"Auto"} : selected_cable_id));
+            "Selected interface: " + (selected_cable_id.empty() ? std::string{"Auto"} : selected_cable_id));
     }
 
     bool queue_empty = false;
@@ -332,7 +336,9 @@ void Engine::Impl::resolve_aborted_command(const Command& cmd) {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, CmdCancelFlash>) {
                 handle_cancel_flash(c);
-            } else if constexpr (std::is_same_v<T, CmdStopMeasuring>) {
+            } else if constexpr (std::is_same_v<T, CmdStopMeasuring> ||
+                                 std::is_same_v<T, CmdStartRecording> ||
+                                 std::is_same_v<T, CmdStopRecording>) {
                 // Already idle; safe no-op.
             } else if constexpr (std::is_same_v<T, CmdFlashCal>) {
                 const std::lock_guard<std::mutex> lock(state_mutex);
@@ -387,8 +393,11 @@ void Engine::Impl::dispatch_command(Command&& cmd) {
                 handle_cancel_flash(c);
             } else if constexpr (std::is_same_v<T, CmdStartMeasuring>) {
                 handle_start_measuring(c);
-            } else if constexpr (std::is_same_v<T, CmdStopMeasuring>) {
+            } else if constexpr (std::is_same_v<T, CmdStopMeasuring> ||
+                                 std::is_same_v<T, CmdStopRecording>) {
                 // Already idle; safe no-op.
+            } else if constexpr (std::is_same_v<T, CmdStartRecording>) {
+                append_log(LogLevel::Warning, "Start live data before recording.");
             } else if constexpr (std::is_same_v<T, CmdReadFaults>) {
                 handle_read_faults();
             } else if constexpr (std::is_same_v<T, CmdReadFreezeFrame>) {
@@ -586,6 +595,15 @@ void Engine::abort() noexcept {
     impl_->queue_cv.notify_all();
 }
 
+std::size_t Engine::count_memory_requests(const std::vector<MeasuringItem>& items) const {
+    const std::lock_guard<std::mutex> lock(impl_->state_mutex);
+    if (impl_->memory_table == nullptr) {
+        return 0U;
+    }
+    const auto plan = engine_private::plan_memory_items(*impl_->memory_table, items);
+    return plan.ok() ? plan.value().lists.size() : 0U;
+}
+
 Snapshot Engine::snapshot() const {
     const std::lock_guard<std::mutex> lock(impl_->state_mutex);
     Snapshot snap = impl_->state;
@@ -617,6 +635,10 @@ namespace {
 }
 
 } // namespace
+
+std::string wican_cable_id_for(const std::string& address) {
+    return wican_cable_id(address);
+}
 
 std::string resolve_driver_installer_path(const std::string& app_dir) {
     return driver_repair::resolve_installer_path(app_dir);

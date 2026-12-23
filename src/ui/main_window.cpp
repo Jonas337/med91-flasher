@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "preset_store.hpp"
 #include "ui_theme.hpp"
 
 #include <QClipboard>
@@ -6,6 +7,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QRect>
 #include <QScreen>
@@ -22,12 +24,18 @@ namespace {
 constexpr int kPollIntervalMs = 50;
 constexpr int kProgressMax = 1000;
 
+// Combo entry that asks for an address instead of naming a cable.
+const QString kAddWicanData = QStringLiteral("add-wican-address");
+const QString kCableKey = QStringLiteral("interface/cable_id");
+const QString kWicanAddressKey = QStringLiteral("interface/wican_address");
+
 bool cables_equal(const std::vector<CableOption>& a, const std::vector<CableOption>& b) {
     if (a.size() != b.size()) {
         return false;
     }
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i].id != b[i].id || a[i].label != b[i].label || a[i].ready != b[i].ready) {
+        if (a[i].id != b[i].id || a[i].label != b[i].label || a[i].ready != b[i].ready ||
+            a[i].manual_only != b[i].manual_only) {
             return false;
         }
     }
@@ -78,13 +86,13 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
       header_top_row_(&header_card_),
       header_top_layout_(&header_top_row_),
       cable_label_(QStringLiteral("Interface:"), &header_top_row_),
-      cable_badge_(QStringLiteral("Searching for OpenPort 2.0..."), &header_top_row_),
+      cable_badge_(QStringLiteral("Searching..."), &header_top_row_),
       cable_combo_(&header_top_row_),
       voltage_title_(QStringLiteral("OBD Voltage:"), &header_top_row_),
       voltage_value_(QStringLiteral("\u2014"), &header_top_row_),
       header_guidance_row_(&header_card_),
       header_guidance_layout_(&header_guidance_row_),
-      cable_guidance_label_(QStringLiteral("Connect an OpenPort 2.0 cable over USB."), &header_guidance_row_),
+      cable_guidance_label_(QStringLiteral("Connect an interface, or pick one from the list."), &header_guidance_row_),
       fix_driver_btn_(QStringLiteral("Fix OpenPort Driver"), &header_guidance_row_),
       ecu_group_(QStringLiteral("ECU Data"), &central_widget_),
       ecu_grid_(&ecu_group_),
@@ -142,13 +150,15 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
     header_top_layout_.setContentsMargins(0, 0, 0, 0);
     header_top_layout_.setSpacing(8);
     cable_combo_.setMinimumWidth(220);
-    cable_combo_.setVisible(false);
+    cable_combo_.setToolTip(
+        QStringLiteral("Auto finds an OpenPort 2.0 or a WiCAN Pro on USB. J2534 drivers and a WiCAN on Wi-Fi "
+                       "are only used when picked here."));
     voltage_value_.setFont(monospace_font());
     voltage_value_.setMinimumWidth(90);
     voltage_value_.setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     header_top_layout_.addWidget(&cable_label_);
-    header_top_layout_.addWidget(&cable_badge_);
     header_top_layout_.addWidget(&cable_combo_, 1);
+    header_top_layout_.addWidget(&cable_badge_);
     header_top_layout_.addStretch(1);
     header_top_layout_.addSpacing(16);
     header_top_layout_.addWidget(&voltage_title_);
@@ -263,6 +273,13 @@ MainWindow::MainWindow(Engine& engine, QWidget* parent)
     QObject::connect(&log_toggle_btn_, &QPushButton::toggled, this, [this](bool on) { on_toggle_log(on); });
     QObject::connect(&copy_log_btn_, &QPushButton::clicked, this, [this] { on_copy_log(); });
 
+    // Auto finds everything else again by itself.
+    const std::string saved_cable = open_settings().value(kCableKey).toString().toStdString();
+    if (!saved_cable.empty()) {
+        pending_cable_select_ = saved_cable;
+        engine_.post(CmdSelectCable{saved_cable});
+    }
+
     QObject::connect(&poll_timer_, &QTimer::timeout, this, [this] { on_poll_tick(); });
     poll_timer_.setInterval(kPollIntervalMs);
     on_poll_tick();
@@ -304,7 +321,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             return;
         }
         engine_.abort();
-    } else if (live_snap.activity == Activity::Measuring) {
+    }
+    if (!measuring_dialog_.settle_unsaved_changes()) {
+        event->ignore();
+        return;
+    }
+    if (live_snap.activity == Activity::Measuring) {
         engine_.post(CmdStopMeasuring{});
     }
 
@@ -397,11 +419,9 @@ void MainWindow::sync_cable_controls(const Snapshot& snap) {
                ? std::string{}
                : (!link.preferred_id.empty() ? link.preferred_id : link.active_id));
 
-    const bool show_picker = should_show_cable_picker(link) || !desired_id.empty();
-
     apply_styled_label(cable_badge_, format_cable_badge(link), true);
-    cable_combo_.setVisible(show_picker);
-    cable_badge_.setVisible(!show_picker || link.state != CableState::Connected);
+    // The picker already names the connected interface unless it stands on Auto.
+    cable_badge_.setVisible(desired_id.empty() || link.state != CableState::Connected);
 
     const StyledText guidance = format_cable_guidance(link);
     const bool has_guidance = !guidance.text.empty();
@@ -449,6 +469,8 @@ void MainWindow::sync_cable_controls(const Snapshot& snap) {
             cable_combo_.addItem(QStringLiteral("%1 (disconnected)").arg(id_q), id_q);
             selected_idx = cable_combo_.count() - 1;
         }
+        cable_combo_.insertSeparator(cable_combo_.count());
+        cable_combo_.addItem(QStringLiteral("WiCAN Pro at another address..."), kAddWicanData);
         cable_combo_.setCurrentIndex(selected_idx);
         return;
     }
@@ -553,10 +575,53 @@ void MainWindow::on_cable_changed(int index) {
         sync_cable_controls(live_snap);
         return;
     }
-    const std::string cable_id = cable_combo_.itemData(index).toString().toStdString();
+    if (cable_combo_.itemData(index).toString() == kAddWicanData) {
+        add_wican_address();
+        return;
+    }
+    select_cable(cable_combo_.itemData(index).toString().toStdString());
+}
+
+void MainWindow::select_cable(const std::string& cable_id) {
     pending_cable_select_ = cable_id;
     last_synced_cable_id_ = cable_id;
+    // Remember only what Auto would not find on its own.
+    const bool manual = std::any_of(last_cables_.begin(), last_cables_.end(), [&](const CableOption& opt) {
+        return opt.id == cable_id && opt.manual_only;
+    });
+    QSettings settings = open_settings();
+    if (manual || (!cable_id.empty() && !has_cable_choice(last_cables_, cable_id))) {
+        settings.setValue(kCableKey, to_qstring(cable_id));
+    } else {
+        settings.remove(kCableKey);
+    }
     engine_.post(CmdSelectCable{cable_id});
+}
+
+void MainWindow::add_wican_address() {
+    QSettings settings = open_settings();
+    QString text = settings.value(kWicanAddressKey).toString();
+    std::string cable_id;
+    while (cable_id.empty()) {
+        bool accepted = false;
+        text = QInputDialog::getText(
+            this,
+            QStringLiteral("WiCAN Pro Address"),
+            QStringLiteral("Address of the WiCAN Pro on your network, for example 192.168.1.50.\n"
+                           "On its web page, J2534 has to be enabled, with \"Expose on LAN\" on."),
+            QLineEdit::Normal,
+            text,
+            &accepted).trimmed();
+        if (!accepted) {
+            // Back to the entry that was selected before.
+            last_synced_cable_id_ = kAddWicanData.toStdString();
+            sync_cable_controls(engine_.snapshot());
+            return;
+        }
+        cable_id = wican_cable_id_for(text.toStdString());
+    }
+    settings.setValue(kWicanAddressKey, text);
+    select_cable(cable_id);
 }
 
 void MainWindow::on_fix_driver() {

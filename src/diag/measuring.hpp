@@ -27,6 +27,7 @@ struct MeasuringField {
     std::string unit;
     std::optional<std::string> text;
     bool known = false;
+    std::optional<std::uint8_t> decimals = std::nullopt; // instead of decimals_for(raw_type)
 };
 
 struct MeasuringGroup {
@@ -71,7 +72,7 @@ struct MeasuringGroup {
 //   returning " " for 0, "TNF aaa bbb" when missing from a loaded catalog, or "TXT aaa bbb"
 //   when `catalog` is null.
 // - Other textual/raw fields return `field.text`.
-// - Numeric fields format `field.value` to `decimals_for(field.raw_type)` decimal places.
+// - Numeric fields format `field.value` to `field.decimals`, else `decimals_for(field.raw_type)`, places.
 [[nodiscard]] std::string format_field_value(
     const MeasuringField& field,
     const DiagCatalog* catalog = nullptr);

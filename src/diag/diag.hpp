@@ -1,6 +1,7 @@
 #pragma once
 
 #include "measuring.hpp"
+#include "memory.hpp"
 #include "result.hpp"
 #include "transport.hpp"
 
@@ -90,6 +91,17 @@ public:
     [[nodiscard]] Result<std::vector<MeasuringGroup>> read_measuring_blocks(
         std::span<const std::uint8_t> groups);
 
+    // Makes sure that the ECU runs the software the table was made for, by reading its number from
+    // the program. The addresses would point at other values in any other software.
+    [[nodiscard]] Done check_memory_table(const MemoryTable& table);
+
+    // Reads every list of the plan once, with the same recovery as read_measuring_blocks. The lists
+    // are defined in the ECU first, and again after every new channel. Group and field of a value
+    // are its MemoryPlan::Place.
+    [[nodiscard]] Result<std::vector<MeasuringGroup>> read_memory(const MemoryPlan& plan);
+    // The next read_memory defines its lists again, for a new plan.
+    void forget_memory_lists() noexcept { memory_generation_.reset(); }
+
     [[nodiscard]] bool fast_timing_enabled() const noexcept { return fast_timing_enabled_; }
     [[nodiscard]] std::uint32_t channel_generation() const noexcept { return channel_generation_; }
     [[nodiscard]] std::optional<std::uint32_t> fast_timing_generation() const noexcept {
@@ -124,6 +136,10 @@ private:
         std::uint8_t group,
         std::span<const std::uint8_t> reply);
 
+    [[nodiscard]] Done define_memory_lists(const MemoryPlan& plan);
+    // The data of one list, defining the lists first when the channel is new.
+    [[nodiscard]] DetailedExchange read_memory_list(const MemoryPlan& plan, const MemoryList& list);
+
     Transport& tx_;
     Clock& clock_;
     DiagCallbacks callbacks_;
@@ -132,6 +148,7 @@ private:
     bool fast_timing_enabled_ = false;
     std::optional<std::uint32_t> fast_timing_generation_;
     std::optional<std::uint32_t> fast_timing_attempted_generation_;
+    std::optional<std::uint32_t> memory_generation_; // channel on which the lists are defined
 };
 
 } // namespace med9::diag

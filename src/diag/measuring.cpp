@@ -915,7 +915,7 @@ std::string format_field_value(const MeasuringField& field, const DiagCatalog* c
     if (field.text.has_value()) {
         return *field.text;
     }
-    return format_fixed(field.value, decimals_for(field.raw_type));
+    return format_fixed(field.value, field.decimals.value_or(decimals_for(field.raw_type)));
 }
 
 } // namespace med9::diag

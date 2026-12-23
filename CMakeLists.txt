@@ -85,6 +85,7 @@ set(MED9_DATA_FILES
     "${CMAKE_SOURCE_DIR}/data/measuring_axx.json"
     "${CMAKE_SOURCE_DIR}/data/measuring_cdl.json"
     "${CMAKE_SOURCE_DIR}/data/fault_codes.json"
+    "${CMAKE_SOURCE_DIR}/data/memory_variables.json"
 )
 foreach(_data_file IN LISTS MED9_DATA_FILES)
     if(NOT EXISTS "${_data_file}")
@@ -92,13 +93,24 @@ foreach(_data_file IN LISTS MED9_DATA_FILES)
     endif()
 endforeach()
 
-# Shared OpenPort 2.0 native driver library (Git submodule).
-set(OPENPORT2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(OPENPORT2_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(OPENPORT2_ENABLE_ASAN ${MED9_ENABLE_ASAN} CACHE BOOL "" FORCE)
-add_subdirectory(third_party/openport2)
+# Native OpenPort 2.0 driver library (Git submodule, not publicly available). Without it the
+# OpenPort 2.0 still works through its J2534 driver, and the WiCAN Pro is not affected.
+if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/openport2/CMakeLists.txt")
+    set(_have_openport2 ON)
+else()
+    set(_have_openport2 OFF)
+endif()
+option(MED9_WITH_OPENPORT2 "Build the native OpenPort 2.0 driver" ${_have_openport2})
+if(MED9_WITH_OPENPORT2)
+    set(OPENPORT2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(OPENPORT2_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+    set(OPENPORT2_ENABLE_ASAN ${MED9_ENABLE_ASAN} CACHE BOOL "" FORCE)
+    add_subdirectory(third_party/openport2)
+else()
+    message(STATUS "Building without the native OpenPort 2.0 driver (third_party/openport2 is empty)")
+endif()
 
-# --- 1. med9read (read-only: core, link, diag; nlohmann private to diag; openport2 private to link) ---
+# --- 1. med9read (read-only: core, link, diag; nlohmann private to diag; adapters private to link) ---
 add_library(med9read STATIC
     src/core/result.cpp
     src/core/protocol.cpp
@@ -107,13 +119,23 @@ add_library(med9read STATIC
     src/link/link.cpp
     src/link/tp20_setup.cpp
     src/link/tp20_data.cpp
+    src/link/private/byte_stream.cpp
     src/link/private/driver_repair.cpp
-    src/link/private/openport_can_port.cpp
+    src/link/private/echo_ring.cpp
+    src/link/private/j2534_api.cpp
+    src/link/private/j2534_bridge.cpp
+    src/link/private/j2534_can_port.cpp
+    src/link/private/j2534_host.cpp
+    src/link/private/multi_host.cpp
     src/link/private/os_env.cpp
+    src/link/private/wican_can_port.cpp
+    src/link/private/wican_wire.cpp
     src/diag/catalog.cpp
     src/diag/csv.cpp
     src/diag/diag.cpp
+    src/diag/ecuxplot.cpp
     src/diag/measuring.cpp
+    src/diag/memory.cpp
 )
 target_include_directories(med9read
     PUBLIC
@@ -128,9 +150,15 @@ if(MSVC)
 else()
     target_include_directories(med9read SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/nlohmann")
 endif()
-target_link_libraries(med9read PRIVATE med9_strict_options openport2::openport2)
+target_link_libraries(med9read PRIVATE med9_strict_options)
+if(MED9_WITH_OPENPORT2)
+    target_sources(med9read PRIVATE src/link/private/openport_can_port.cpp)
+    target_link_libraries(med9read PRIVATE openport2::openport2)
+endif()
+target_compile_definitions(med9read PRIVATE MED9_HAS_OPENPORT2=$<BOOL:${MED9_WITH_OPENPORT2}>)
 if(WIN32)
-    target_link_libraries(med9read PRIVATE shell32)
+    target_sources(med9read PRIVATE src/link/private/j2534_library_win.cpp)
+    target_link_libraries(med9read PRIVATE shell32 ws2_32 iphlpapi)
 endif()
 
 # --- 2. med9faults (DTC read/freeze-frame + private 14 FF 00 clear helper) ---
@@ -199,6 +227,9 @@ if(MED9_BUILD_UI)
             src/ui/main.cpp
             src/ui/main_window.cpp
             src/ui/measuring_dialog.cpp
+            src/ui/limit_dialog.cpp
+            src/ui/live_logic.cpp
+            src/ui/preset_store.cpp
             src/ui/fault_codes_dialog.cpp
             src/ui/ui_format.cpp
         )
@@ -207,6 +238,9 @@ if(MED9_BUILD_UI)
             src/ui/main.cpp
             src/ui/main_window.cpp
             src/ui/measuring_dialog.cpp
+            src/ui/limit_dialog.cpp
+            src/ui/live_logic.cpp
+            src/ui/preset_store.cpp
             src/ui/fault_codes_dialog.cpp
             src/ui/ui_format.cpp
         )
@@ -215,6 +249,9 @@ if(MED9_BUILD_UI)
             src/ui/main.cpp
             src/ui/main_window.cpp
             src/ui/measuring_dialog.cpp
+            src/ui/limit_dialog.cpp
+            src/ui/live_logic.cpp
+            src/ui/preset_store.cpp
             src/ui/fault_codes_dialog.cpp
             src/ui/ui_format.cpp
         )
@@ -310,19 +347,25 @@ if(MED9_BUILD_TESTS)
         tests/prepare_cal_tests.cpp
         tests/capture_tests.cpp
         tests/openport_tp20_tests.cpp
+        tests/interface_flash_tests.cpp
+        tests/j2534_tests.cpp
+        tests/wican_tests.cpp
         tests/sim/firmware_ecu.cpp
         tests/sim_tests.cpp
         tests/flash_session_tests.cpp
         tests/flash_frame_bytes_tests.cpp
         tests/flash_cal_tests.cpp
         tests/measuring_tests.cpp
+        tests/memory_tests.cpp
         tests/catalog_tests.cpp
         tests/diag_session_tests.cpp
         tests/csv_tests.cpp
         tests/faults_tests.cpp
         tests/engine_e2e_tests.cpp
         tests/driver_repair_tests.cpp
+        src/ui/live_logic.cpp
         src/ui/ui_format.cpp
+        tests/live_logic_tests.cpp
         tests/ui_format_tests.cpp
     )
     if(MSVC)
@@ -350,6 +393,7 @@ if(MED9_BUILD_TESTS)
     )
     target_compile_definitions(med9_tests PRIVATE
         "MED9_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\""
+        MED9_HAS_OPENPORT2=$<BOOL:${MED9_WITH_OPENPORT2}>
     )
     target_link_libraries(med9_tests PRIVATE med9_strict_options med9engine med9flash med9faults med9read)
     add_test(NAME med9_tests COMMAND med9_tests)
